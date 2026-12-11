@@ -1,0 +1,12 @@
+/target
+
+# insta leftovers from failed snapshot runs
+*.pending-snap
+*.snap.new
+
+# Local secrets, like a model API key for later steps
+.env
+
+# Demo output
+/out/
+node_modules/

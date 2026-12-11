@@ -1,0 +1,351 @@
+---
+source: crates/shipcased/tests/guide.rs
+expression: "read(&out.path().join(\"steps.json\"))"
+---
+{
+  "schema_version": 1,
+  "title": "Usage guide",
+  "tests": [
+    {
+      "heading": "Create an invoice and mark it as paid",
+      "test": {
+        "file": "invoices.spec.ts",
+        "line": 3,
+        "suites": [],
+        "name": "create an invoice and mark it as paid",
+        "from": "source"
+      },
+      "trace": "invoices-create-an-invoice-and-mark-it-as-paid-chromium/trace.zip",
+      "playwright_version": "1.66.0",
+      "browser": "chromium",
+      "has_screenshots": true,
+      "steps": [
+        {
+          "number": 1,
+          "screenshot": "steps/01.jpg",
+          "action": "navigate",
+          "group": [
+            "Open the invoices page"
+          ],
+          "text": "Open **http://localhost:4173/**.",
+          "locator": null,
+          "selector": null,
+          "value": "http://localhost:4173/",
+          "start_ms": 31.6,
+          "duration_ms": 35.1,
+          "point": null,
+          "box": null,
+          "highlight": "none",
+          "expectations": [
+            "The **Invoices** heading is shown."
+          ],
+          "error": null
+        },
+        {
+          "number": 2,
+          "screenshot": "steps/02.jpg",
+          "action": "click",
+          "group": [
+            "Start a new invoice"
+          ],
+          "text": "Click the **+ New invoice** button.",
+          "locator": "getByRole('button', { name: '+ New invoice' })",
+          "selector": "internal:role=button[name=\"+ New invoice\"i]",
+          "value": null,
+          "start_ms": 203.5,
+          "duration_ms": 26.3,
+          "point": {
+            "x": 1175.13,
+            "y": 46.14
+          },
+          "box": {
+            "x": 1106.265625,
+            "y": 28.0,
+            "width": 137.734375,
+            "height": 36.296875
+          },
+          "highlight": "click",
+          "expectations": [
+            "The dialog is shown."
+          ],
+          "error": null
+        },
+        {
+          "number": 3,
+          "screenshot": "steps/03.jpg",
+          "action": "fill",
+          "group": [
+            "Fill in the customer and the amount"
+          ],
+          "text": "Type “Juniper Design Co.” in the **Customer** field.",
+          "locator": "getByLabel('Customer', { exact: true })",
+          "selector": "internal:label=\"Customer\"s",
+          "value": "Juniper Design Co.",
+          "start_ms": 339.0,
+          "duration_ms": 7.8,
+          "point": null,
+          "box": {
+            "x": 474.0,
+            "y": 257.796875,
+            "width": 332.0,
+            "height": 36.296875
+          },
+          "highlight": "box",
+          "expectations": [],
+          "error": null
+        },
+        {
+          "number": 4,
+          "screenshot": "steps/04.jpg",
+          "action": "fill",
+          "group": [
+            "Fill in the customer and the amount"
+          ],
+          "text": "Type “980” in the **Amount (USD)** field.",
+          "locator": "getByLabel('Amount (USD)')",
+          "selector": "internal:label=\"Amount (USD)\"i",
+          "value": "980",
+          "start_ms": 449.6,
+          "duration_ms": 7.8,
+          "point": null,
+          "box": {
+            "x": 474.0,
+            "y": 333.390625,
+            "width": 332.0,
+            "height": 36.296875
+          },
+          "highlight": "box",
+          "expectations": [],
+          "error": null
+        },
+        {
+          "number": 5,
+          "screenshot": "steps/05.jpg",
+          "action": "select",
+          "group": [
+            "Fill in the customer and the amount"
+          ],
+          "text": "Choose **30 days** in the **Due in** dropdown.",
+          "locator": "getByLabel('Due in')",
+          "selector": "internal:label=\"Due in\"i",
+          "value": "30 days",
+          "start_ms": 559.8,
+          "duration_ms": 6.8,
+          "point": null,
+          "box": {
+            "x": 474.0,
+            "y": 408.984375,
+            "width": 332.0,
+            "height": 34.0
+          },
+          "highlight": "box",
+          "expectations": [],
+          "error": null
+        },
+        {
+          "number": 6,
+          "screenshot": "steps/06.jpg",
+          "action": "check",
+          "group": [
+            "Fill in the customer and the amount"
+          ],
+          "text": "Tick the **Email it to the customer now** checkbox.",
+          "locator": "getByLabel('Email it to the customer now')",
+          "selector": "internal:label=\"Email it to the customer now\"i",
+          "value": null,
+          "start_ms": 668.4,
+          "duration_ms": 21.4,
+          "point": {
+            "x": 484.5,
+            "y": 467.12
+          },
+          "box": {
+            "x": 478.0,
+            "y": 460.625,
+            "width": 13.0,
+            "height": 13.0
+          },
+          "highlight": "box",
+          "expectations": [],
+          "error": null
+        },
+        {
+          "number": 7,
+          "screenshot": "steps/07.jpg",
+          "action": "click",
+          "group": [
+            "Create the invoice"
+          ],
+          "text": "Click the **Create invoice** button.",
+          "locator": "getByRole('button', { name: 'Create invoice' })",
+          "selector": "internal:role=button[name=\"Create invoice\"i]",
+          "value": null,
+          "start_ms": 792.5,
+          "duration_ms": 15.5,
+          "point": {
+            "x": 736.35,
+            "y": 509.42
+          },
+          "box": {
+            "x": 666.703125,
+            "y": 491.28125,
+            "width": 139.296875,
+            "height": 36.296875
+          },
+          "highlight": "click",
+          "expectations": [
+            "The status message reads “INV-1044 created and emailed”.",
+            "The **Juniper Design Co.** row includes “Unpaid”."
+          ],
+          "error": null
+        },
+        {
+          "number": 8,
+          "screenshot": "steps/08.jpg",
+          "action": "click",
+          "group": [
+            "Mark it as paid"
+          ],
+          "text": "Click the **Mark INV-1044 as paid** button.",
+          "locator": "getByRole('button', { name: 'Mark INV-1044 as paid' })",
+          "selector": "internal:role=button[name=\"Mark INV-1044 as paid\"i]",
+          "value": null,
+          "start_ms": 923.4,
+          "duration_ms": 16.9,
+          "point": {
+            "x": 1171.22,
+            "y": 508.19
+          },
+          "box": {
+            "x": 1113.453125,
+            "y": 490.046875,
+            "width": 115.546875,
+            "height": 36.296875
+          },
+          "highlight": "click",
+          "expectations": [
+            "The **Juniper Design Co.** row includes “Paid”."
+          ],
+          "error": null
+        }
+      ],
+      "result_screenshot": "steps/08-result.jpg"
+    },
+    {
+      "heading": "Filter to see only unpaid invoices",
+      "test": {
+        "file": "invoices.spec.ts",
+        "line": 33,
+        "suites": [],
+        "name": "filter to see only unpaid invoices",
+        "from": "source"
+      },
+      "trace": "invoices-filter-to-see-only-unpaid-invoices-chromium/trace.zip",
+      "playwright_version": "1.66.0",
+      "browser": "chromium",
+      "has_screenshots": true,
+      "steps": [
+        {
+          "number": 9,
+          "screenshot": "steps/09.jpg",
+          "action": "navigate",
+          "group": [
+            "Open the invoices page"
+          ],
+          "text": "Open **http://localhost:4173/**.",
+          "locator": null,
+          "selector": null,
+          "value": "http://localhost:4173/",
+          "start_ms": 26.3,
+          "duration_ms": 33.0,
+          "point": null,
+          "box": null,
+          "highlight": "none",
+          "expectations": [],
+          "error": null
+        },
+        {
+          "number": 10,
+          "screenshot": "steps/10.jpg",
+          "action": "click",
+          "group": [
+            "Show only unpaid invoices"
+          ],
+          "text": "Click the **Unpaid** tab.",
+          "locator": "getByRole('tab', { name: 'Unpaid' })",
+          "selector": "internal:role=tab[name=\"Unpaid\"i]",
+          "value": null,
+          "start_ms": 164.5,
+          "duration_ms": 42.6,
+          "point": {
+            "x": 349.12,
+            "y": 245.52
+          },
+          "box": {
+            "x": 311.4375,
+            "y": 227.375,
+            "width": 75.375,
+            "height": 36.296875
+          },
+          "highlight": "click",
+          "expectations": [
+            "There are 3 rows on screen."
+          ],
+          "error": null
+        },
+        {
+          "number": 11,
+          "screenshot": "steps/11.jpg",
+          "action": "fill",
+          "group": [
+            "Search for a customer"
+          ],
+          "text": "Type “orbit” in the **Search customer** field.",
+          "locator": "getByLabel('Search customer')",
+          "selector": "internal:label=\"Search customer\"i",
+          "value": "orbit",
+          "start_ms": 315.6,
+          "duration_ms": 8.5,
+          "point": null,
+          "box": {
+            "x": 1033.0,
+            "y": 227.375,
+            "width": 196.0,
+            "height": 36.296875
+          },
+          "highlight": "box",
+          "expectations": [
+            "The **Orbit Labs** row is shown."
+          ],
+          "error": null
+        },
+        {
+          "number": 12,
+          "screenshot": "steps/12.jpg",
+          "action": "press",
+          "group": [
+            "Search for a customer"
+          ],
+          "text": "Press **Enter** in the **Search customer** field.",
+          "locator": "getByLabel('Search customer')",
+          "selector": "internal:label=\"Search customer\"i",
+          "value": "Enter",
+          "start_ms": 432.4,
+          "duration_ms": 7.2,
+          "point": null,
+          "box": {
+            "x": 1033.0,
+            "y": 227.375,
+            "width": 196.0,
+            "height": 36.296875
+          },
+          "highlight": "box",
+          "expectations": [],
+          "error": null
+        }
+      ],
+      "result_screenshot": null
+    }
+  ],
+  "warnings": []
+}

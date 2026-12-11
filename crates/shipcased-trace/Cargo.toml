@@ -1,0 +1,17 @@
+[package]
+name = "shipcased-trace"
+description = "Reads a Playwright trace into the ordered user steps of a test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+assertrust-ir.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1_smol.workspace = true
+zip.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,86 @@
+//! Test harness: runs the built `shipcased` binary on the fixture traces.
+//!
+//! The fixtures in `tests/fixtures/demo-results/` are real Playwright 1.66 traces of the
+//! demo app's two tests (`examples/demo-app`), copied from its `test-results/`. They were
+//! recorded from a copy of the demo app in a neutral temp folder, so the absolute paths
+//! inside them name no developer machine. Regenerate them the same way when the demo app
+//! changes, then review the snapshots.
+
+// Each test file uses a different subset of these helpers.
+#![allow(dead_code)]
+
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The built binary. Cargo sets this variable for integration tests.
+const BINARY: &str = env!("CARGO_BIN_EXE_shipcased");
+
+/// The result of running the binary.
+#[derive(Debug)]
+pub struct Run {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// A Playwright `test-results/` directory with two traces.
+pub fn demo_results() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/demo-results")
+}
+
+/// The trace of the first demo test: create an invoice and mark it as paid.
+pub fn create_invoice_trace() -> PathBuf {
+    demo_results().join("invoices-create-an-invoice-and-mark-it-as-paid-chromium/trace.zip")
+}
+
+/// Runs `shipcased` with `args`.
+pub fn shipcased(args: &[&str]) -> Run {
+    let output = Command::new(BINARY)
+        .args(args)
+        .output()
+        .expect("run shipcased");
+    Run {
+        code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+/// Runs `shipcased guide --trace <trace> --out <out>` and checks it succeeded.
+pub fn guide(trace: &Path, out: &Path) -> Run {
+    let run = shipcased(&[
+        "guide",
+        "--trace",
+        trace.to_str().expect("utf-8 path"),
+        "--out",
+        out.to_str().expect("utf-8 path"),
+    ]);
+    assert_eq!(run.code, 0, "shipcased failed: {run:#?}");
+    run
+}
+
+pub fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
+}
+
+/// Copies the trace zip at `from` to `to`, leaving out the entries `drop` matches: a way to
+/// get a trace without screenshots or without the test runner's events.
+pub fn copy_trace_without(from: &Path, to: &Path, drop: impl Fn(&str) -> bool) {
+    let mut source = zip::ZipArchive::new(File::open(from).expect("open fixture")).expect("zip");
+    let mut target = zip::ZipWriter::new(File::create(to).expect("create trace copy"));
+    let options = zip::write::SimpleFileOptions::default();
+    for i in 0..source.len() {
+        let mut entry = source.by_index(i).expect("zip entry");
+        let name = entry.name().expect("utf-8 entry name").into_owned();
+        if drop(&name) {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).expect("read zip entry");
+        target.start_file(name, options).expect("start entry");
+        target.write_all(&bytes).expect("write entry");
+    }
+    target.finish().expect("finish zip");
+}

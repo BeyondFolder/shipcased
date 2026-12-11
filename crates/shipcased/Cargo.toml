@@ -1,0 +1,23 @@
+[package]
+name = "shipcased"
+description = "Turn a Playwright trace into a step-by-step usage guide with annotated screenshots"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+shipcased-trace.workspace = true
+base64.workspace = true
+clap.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+tempfile.workspace = true
+zip.workspace = true
+
+[lints]
+workspace = true

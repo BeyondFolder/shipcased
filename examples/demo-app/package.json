@@ -1,0 +1,13 @@
+{
+  "name": "shipcased-demo-app",
+  "private": true,
+  "description": "A tiny invoices app used to produce Playwright traces for shipcased",
+  "type": "module",
+  "scripts": {
+    "serve": "node server.mjs",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0"
+  }
+}

@@ -1,0 +1,104 @@
+---
+source: crates/shipcased/tests/guide.rs
+expression: "read(&out.path().join(\"guide.md\"))"
+---
+# Usage guide
+
+12 steps from 2 recorded test runs. The screenshots come from the run; the highlighted box marks where to click or type.
+
+## Create an invoice and mark it as paid
+
+### Open the invoices page
+
+**Step 1.** Open **http://localhost:4173/**.
+
+![Step 1: Open http://localhost:4173/.](steps/01.jpg)
+
+You should see:
+
+- The **Invoices** heading is shown.
+
+### Start a new invoice
+
+**Step 2.** Click the **+ New invoice** button.
+
+![Step 2: Click the + New invoice button.](steps/02.jpg)
+
+You should see:
+
+- The dialog is shown.
+
+### Fill in the customer and the amount
+
+**Step 3.** Type “Juniper Design Co.” in the **Customer** field.
+
+![Step 3: Type “Juniper Design Co.” in the Customer field.](steps/03.jpg)
+
+**Step 4.** Type “980” in the **Amount (USD)** field.
+
+![Step 4: Type “980” in the Amount (USD) field.](steps/04.jpg)
+
+**Step 5.** Choose **30 days** in the **Due in** dropdown.
+
+![Step 5: Choose 30 days in the Due in dropdown.](steps/05.jpg)
+
+**Step 6.** Tick the **Email it to the customer now** checkbox.
+
+![Step 6: Tick the Email it to the customer now checkbox.](steps/06.jpg)
+
+### Create the invoice
+
+**Step 7.** Click the **Create invoice** button.
+
+![Step 7: Click the Create invoice button.](steps/07.jpg)
+
+You should see:
+
+- The status message reads “INV-1044 created and emailed”.
+- The **Juniper Design Co.** row includes “Unpaid”.
+
+### Mark it as paid
+
+**Step 8.** Click the **Mark INV-1044 as paid** button.
+
+![Step 8: Click the Mark INV-1044 as paid button.](steps/08.jpg)
+
+You should see:
+
+- The **Juniper Design Co.** row includes “Paid”.
+
+**Result:**
+
+![The page at the end](steps/08-result.jpg)
+
+## Filter to see only unpaid invoices
+
+### Open the invoices page
+
+**Step 9.** Open **http://localhost:4173/**.
+
+![Step 9: Open http://localhost:4173/.](steps/09.jpg)
+
+### Show only unpaid invoices
+
+**Step 10.** Click the **Unpaid** tab.
+
+![Step 10: Click the Unpaid tab.](steps/10.jpg)
+
+You should see:
+
+- There are 3 rows on screen.
+
+### Search for a customer
+
+**Step 11.** Type “orbit” in the **Search customer** field.
+
+![Step 11: Type “orbit” in the Search customer field.](steps/11.jpg)
+
+You should see:
+
+- The **Orbit Labs** row is shown.
+
+**Step 12.** Press **Enter** in the **Search customer** field.
+
+![Step 12: Press Enter in the Search customer field.](steps/12.jpg)
