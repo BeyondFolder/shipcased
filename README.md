@@ -113,7 +113,7 @@ There are no release binaries yet, so the action builds shipcased from its own s
 
 - Traces on: `use: { trace: 'on' }`. Screenshots are part of the trace unless you set `screenshots: false`; without them the guide is text only.
 - Sharper screenshots: by default the trace's screenshots are scaled down to fit 800×800 (800×450 for a 1280×720 window). Recording a video at the window's size makes them full size, because Playwright shares one screen recording per page: `use: { video: { mode: 'on', size: { width: 1280, height: 720 } } }`. It also writes a `video.webm` per test. The demo app does this.
-- Fast tests can end before the screen recording shows their last change, so the last steps may show the page from just before. `use: { launchOptions: { slowMo: 100 } }` (a 100 ms pause after each action) fixed it for the demo app, at the cost of slower runs.
+- One screenshot per step: the screen recording only takes a picture when the page repaints, and a picture often lands one repaint late. A fast test can fill several fields, or end, before the next picture, so those steps have no picture of their own: they show the page from just before them, with the field still highlighted, never a later picture that already shows the next steps. `use: { launchOptions: { slowMo: 100 } }` (a 100 ms pause after each action) gives every step its own picture in the demo app, at the cost of slower runs.
 - Human step titles help most: each `test.step('…')` becomes a heading.
 - Locators that read well (`getByRole`, `getByLabel`) become clear sentences. A CSS selector is shown as it is.
 

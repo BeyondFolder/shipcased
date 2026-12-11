@@ -180,6 +180,8 @@ pub struct Action {
 pub struct Frame {
     /// The zip entry holding the JPEG.
     pub entry: String,
+    /// When the tracer received the frame, in monotonic milliseconds (the clock of
+    /// [`Action::start`]). The page was painted a few milliseconds earlier.
     pub timestamp: f64,
     /// The viewport's width when it was recorded, in CSS pixels (the image is often
     /// smaller): points and boxes are scaled by image width ÷ this.

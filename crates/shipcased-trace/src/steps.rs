@@ -54,20 +54,6 @@ impl ActionKind {
         matches!(self, Self::Click | Self::DoubleClick | Self::Tap)
     }
 
-    /// Whether the step usually changes what is on screen (a click, Enter, a navigation),
-    /// so a picture of an earlier step must be taken before it.
-    fn changes_page(self) -> bool {
-        matches!(
-            self,
-            Self::Navigate
-                | Self::GoBack
-                | Self::Click
-                | Self::DoubleClick
-                | Self::Tap
-                | Self::Press
-        )
-    }
-
     /// The noun for a target found by its label or placeholder.
     fn field_noun(self) -> Option<&'static str> {
         match self {
@@ -141,12 +127,11 @@ pub fn steps(run: &Run, base_url: Option<&str>) -> Vec<Step> {
     let mut steps: Vec<Step> = Vec::with_capacity(user.len());
     for (n, &(i, kind)) in user.iter().enumerate() {
         let action = &run.actions[i];
-        let next_change = user[n + 1..]
+        let next = user[n + 1..]
             .iter()
-            .filter(|&&(_, kind)| kind.changes_page())
             .map(|&(j, _)| &run.actions[j])
             .find(|next| next.context == action.context);
-        steps.push(step(run, action, kind, origin, next_change, base_url));
+        steps.push(step(run, action, kind, origin, next, base_url));
     }
 
     // Each `expect` belongs to the step before it (or the first step, if it comes first).
@@ -177,18 +162,13 @@ pub fn steps(run: &Run, base_url: Option<&str>) -> Vec<Step> {
     steps
 }
 
-/// How far a screencast frame can lag behind the page, in milliseconds: about one frame at
-/// 60 fps. A frame that arrives within this long after a call started cannot show its
-/// effect yet. (Seen in a Playwright 1.66 trace: a frame recorded 0.5 ms after a `fill`
-/// ended still showed the empty field; the next one, 16 ms later, showed the value.)
-const FRAME_LAG_MS: f64 = 16.0;
-
+/// `next` is the user's next step in the same context, if any.
 fn step(
     run: &Run,
     action: &Action,
     kind: ActionKind,
     origin: f64,
-    next_change: Option<&Action>,
+    next: Option<&Action>,
     base_url: Option<&str>,
 ) -> Step {
     let selector = action.params["selector"].as_str().map(str::to_owned);
@@ -208,53 +188,7 @@ fn step(
         ),
     };
 
-    let in_context = |frame: &crate::Frame| frame.context == action.context;
-    // The page as the user acts: the last frame recorded before the input.
-    let before = run
-        .frames
-        .iter()
-        .enumerate()
-        .filter(|(_, frame)| in_context(frame) && frame.pos < action.input_pos)
-        .map(|(i, _)| i)
-        .next_back();
-    // The page once the step settled: the last frame before the next step that changes
-    // the page. Frames lag, so one that arrives just as that step starts still counts.
-    let after = run
-        .frames
-        .iter()
-        .enumerate()
-        .filter(|(_, frame)| {
-            in_context(frame)
-                && frame.pos > action.input_pos
-                && next_change.is_none_or(|next| {
-                    frame.pos < next.input_pos || frame.timestamp < next.start + FRAME_LAG_MS
-                })
-        })
-        .map(|(i, _)| i)
-        .next_back()
-        .or(before);
-    let mut frames: Vec<usize> = if kind.shown_before() {
-        [before, after]
-    } else {
-        [after, before]
-    }
-    .into_iter()
-    .flatten()
-    .collect();
-    // Then any later frame, so a blank first one still has a fallback.
-    if let Some(&last) = frames.iter().max() {
-        frames.extend(
-            run.frames
-                .iter()
-                .enumerate()
-                .skip(last + 1)
-                .filter(|(_, frame)| in_context(frame))
-                .map(|(i, _)| i)
-                .take(3),
-        );
-    }
-    frames.dedup();
-
+    let frames = pick_frames(run, action, kind.shown_before(), next);
     let highlight = match (kind, action.point, action.bbox) {
         (ActionKind::Navigate | ActionKind::GoBack, _, _) => Highlight::None,
         (_, Some(_), _) if kind.shown_before() => Highlight::Click,
@@ -283,6 +217,63 @@ fn step(
         error: action.error.clone(),
         frames,
     }
+}
+
+/// The frames that show a step, best first (`docs/architecture.md`, "Which frame shows a
+/// step"). `before` is the last frame recorded before the step's input. `after` is the
+/// last one recorded after it and before the user's next step starts: the page as this
+/// step left it, before the next one touched it. Not the first frame after the step: that
+/// one often shows only part of it (the field focused, still empty). When there is no
+/// frame in between, the step falls back to `before`, never to a later frame that already
+/// shows the next steps.
+fn pick_frames(
+    run: &Run,
+    action: &Action,
+    shown_before: bool,
+    next: Option<&Action>,
+) -> Vec<usize> {
+    let in_context = |frame: &crate::Frame| frame.context == action.context;
+    let before = run
+        .frames
+        .iter()
+        .enumerate()
+        .filter(|(_, frame)| in_context(frame) && frame.pos < action.input_pos)
+        .map(|(i, _)| i)
+        .next_back();
+    let after = run
+        .frames
+        .iter()
+        .enumerate()
+        .filter(|(_, frame)| {
+            in_context(frame)
+                && frame.pos > action.input_pos
+                && next.is_none_or(|next| frame.timestamp < next.start)
+        })
+        .map(|(i, _)| i)
+        .next_back()
+        .or(before);
+    let mut frames: Vec<usize> = if shown_before {
+        [before, after]
+    } else {
+        [after, before]
+    }
+    .into_iter()
+    .flatten()
+    .collect();
+    // Then any later frame, so a blank first one still has a fallback.
+    if let Some(&last) = frames.iter().max() {
+        frames.extend(
+            run.frames
+                .iter()
+                .enumerate()
+                .skip(last + 1)
+                .filter(|(_, frame)| in_context(frame))
+                .map(|(i, _)| i)
+                .take(3),
+        );
+    }
+    frames.dedup();
+    frames
 }
 
 fn round(ms: f64) -> f64 {
@@ -644,6 +635,66 @@ mod tests {
             ),
             "Open **https://app.example.com/invoices**."
         );
+    }
+
+    /// The demo's create-invoice run (Playwright 1.66, `slowMo: 100`), as recorded: each
+    /// call's start and the event position of its input, each frame's position and
+    /// `timestamp`. The fills, the select and the tick don't change the page much, so a
+    /// rule that only stops at the next click showed all four fields filled on every one.
+    #[test]
+    fn each_step_shows_the_frame_before_the_next_step_starts() {
+        let call = |method: &str, start: f64, input_pos: usize| Action {
+            call_id: String::new(),
+            method: method.to_owned(),
+            params: serde_json::json!({}),
+            start,
+            end: None,
+            point: None,
+            bbox: None,
+            error: None,
+            group: Vec::new(),
+            runner_params: None,
+            context: 0,
+            input_pos,
+            has_input: true,
+        };
+        let frame = |pos: usize, timestamp: f64| crate::Frame {
+            entry: String::new(),
+            timestamp,
+            width: 1280.0,
+            context: 0,
+            pos,
+        };
+        let run = Run {
+            actions: vec![
+                call("goto", 1008.929, 5),
+                call("click", 1192.382, 27),        // + New invoice
+                call("fill", 1339.042, 48),         // Customer
+                call("fill", 1450.205, 60),         // Amount
+                call("selectOption", 1561.448, 72), // Due in
+                call("check", 1671.018, 88),        // Email it
+                call("click", 1788.309, 106),       // Create invoice
+                call("click", 1925.533, 136),       // Mark as paid
+            ],
+            frames: vec![
+                frame(10, 1068.361),  // 0: the list
+                frame(23, 1206.574),  // 1: the list (the click has started)
+                frame(35, 1250.32),   // 2: the empty form
+                frame(53, 1366.259),  // 3: Customer filled
+                frame(65, 1474.562),  // 4: Amount focused, still empty
+                frame(66, 1485.011),  // 5: Amount 980
+                frame(78, 1585.196),  // 6: 30 days
+                frame(96, 1714.195),  // 7: ticked
+                frame(114, 1835.374), // 8: the new row
+                frame(144, 1983.234), // 9: paid
+            ],
+            ..Run::default()
+        };
+        let shown: Vec<usize> = steps(&run, None)
+            .iter()
+            .map(|step| step.frames[0])
+            .collect();
+        assert_eq!(shown, [0, 1, 3, 5, 6, 7, 7, 8]);
     }
 
     #[test]
