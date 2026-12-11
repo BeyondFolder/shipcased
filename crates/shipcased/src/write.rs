@@ -7,12 +7,17 @@
 //! plain text is kept. A step whose new sentence names something on screen (`**…**`) that
 //! its recorded sentence and checks don't, or drops the value typed, keeps its recorded
 //! sentence.
+//!
+//! The text is plain prose: a link, an address, an image, raw HTML or an @mention the
+//! recording doesn't hold (in the title, intro, headings or release note) throws the whole
+//! answer away; in a step sentence, that sentence keeps its recorded one. So text in the
+//! pull request or commits can't make the guide or the pull request comment carry a link.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
-use shipcased_trace::ActionKind;
+use shipcased_trace::{ActionKind, escape_markdown};
 
 use crate::context::Context;
 use crate::guide::{Guide, GuideStep};
@@ -170,9 +175,6 @@ pub fn prompt(guide: &Guide, context: &Context) -> String {
                 for line in &step.step.expectations {
                     let _ = writeln!(out, "  You should see: {line}");
                 }
-                if let Some(error) = &step.step.error {
-                    let _ = writeln!(out, "  (This step failed in the run: {error})");
-                }
             }
             out.push('\n');
         }
@@ -246,18 +248,49 @@ pub fn parse(text: &str, guide: &Guide) -> Result<Answer, String> {
         steps(guide).map(|step| step.number).collect(),
     )?;
     let note = &value["release_note"];
+    let prose = |name: &str, text: String| -> Result<String, String> {
+        match markup(&text) {
+            Some(what) => Err(format!("the answer's {name} has {what}")),
+            None => Ok(text),
+        }
+    };
+    let tests = tests
+        .into_iter()
+        .map(|(_, text)| prose("test headings", one_line(&text)))
+        .collect::<Result<_, _>>()?;
+    let sections = sections
+        .into_iter()
+        .map(|(n, text)| Ok((n as usize, prose("section headings", one_line(&text))?)))
+        .collect::<Result<_, String>>()?;
     Ok(Answer {
-        title: one_line(&field(&value, "title")?),
-        intro: field(&value, "intro")?,
-        tests: tests.into_iter().map(|(_, text)| one_line(&text)).collect(),
-        sections: sections
-            .into_iter()
-            .map(|(n, text)| (n as usize, one_line(&text)))
-            .collect(),
+        title: prose("title", one_line(&field(&value, "title")?))?,
+        intro: prose("intro", field(&value, "intro")?)?,
+        tests,
+        sections,
         steps: step_texts.into_iter().map(|(_, text)| text).collect(),
-        release_title: one_line(&field(note, "title")?),
-        release_body: field(note, "body")?,
+        release_title: prose("release note", one_line(&field(note, "title")?))?,
+        release_body: prose("release note", field(note, "body")?)?,
     })
+}
+
+/// What in `text` isn't plain prose: a link or address, an image, HTML or an @mention.
+fn markup(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    if lower.contains("://") || lower.contains("www.") || lower.contains("mailto:") {
+        Some("an address")
+    } else if text.contains("](") || text.contains("![") {
+        Some("a link or image")
+    } else if text.contains('<') {
+        Some("HTML")
+    } else if text
+        .split('@')
+        .skip(1)
+        .any(|rest| rest.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '-'))
+    {
+        Some("an @mention")
+    } else {
+        None
+    }
 }
 
 /// Puts the answer's text into the guide. `keep_title` keeps a title the user gave.
@@ -297,14 +330,21 @@ fn reworded(step: &GuideStep, text: &str) -> Result<(), String> {
         return Err("sentence is not one short line".to_owned());
     }
     let recorded = &step.step;
+    let value = recorded.value.as_deref().map(escape_markdown);
     let mut known: Vec<&str> = bold(&recorded.text);
     for line in &recorded.expectations {
         known.extend(bold(line));
     }
-    if let Some(name) = bold(text)
-        .into_iter()
-        .find(|name| !known.contains(name) && recorded.value.as_deref() != Some(*name))
-    {
+    known.extend(value.as_deref());
+    // What the recording holds may be an address or an email; anything else may not.
+    let mut rest = text.to_owned();
+    for name in &known {
+        rest = rest.replace(name, "");
+    }
+    if let Some(what) = markup(&rest) {
+        return Err(format!("sentence has {what} the run doesn't"));
+    }
+    if let Some(name) = bold(text).into_iter().find(|name| !known.contains(name)) {
         return Err(format!(
             "sentence names **{name}**, which the run doesn't show"
         ));
@@ -320,7 +360,7 @@ fn reworded(step: &GuideStep, text: &str) -> Result<(), String> {
     if matches!(
         recorded.action,
         ActionKind::Fill | ActionKind::Type | ActionKind::Select
-    ) && let Some(value) = &recorded.value
+    ) && let Some(value) = &value
         && !text.contains(value.as_str())
     {
         return Err(format!("sentence leaves out the value “{value}”"));

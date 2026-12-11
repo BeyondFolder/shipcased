@@ -28,8 +28,7 @@ pub trait Writer {
     fn write(&self, system: &str, user: &str, schema: &Value) -> Result<String, String>;
 }
 
-/// A Claude model, with its key from `ANTHROPIC_API_KEY` (and another address from
-/// `ANTHROPIC_BASE_URL`).
+/// A Claude model, at the address in `ANTHROPIC_BASE_URL` when it is set.
 pub struct Anthropic {
     spec: String,
     model: DynModel<Completion>,
@@ -37,8 +36,8 @@ pub struct Anthropic {
 }
 
 impl Anthropic {
-    /// `claude-sonnet-5-5` or `anthropic/claude-sonnet-5-5`.
-    pub fn connect(name: &str) -> Result<Self, String> {
+    /// `claude-sonnet-5-5` or `anthropic/claude-sonnet-5-5`, asked with `key`.
+    pub fn connect(name: &str, key: &str) -> Result<Self, String> {
         let name = match name.split_once('/') {
             None => name,
             Some(("anthropic", name)) if !name.is_empty() => name,
@@ -49,7 +48,11 @@ impl Anthropic {
             }
         };
         let config = anthropic::AnthropicConfig::from_env()
-            .map_err(|_| "ANTHROPIC_API_KEY isn't set".to_owned())?;
+            .map_err(|err| format!("couldn't read the model's settings: {err}"))?;
+        let config = anthropic::AnthropicConfig {
+            api_key: key.to_owned().into(),
+            ..config
+        };
         let model = config.client().completion(name).erase();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()

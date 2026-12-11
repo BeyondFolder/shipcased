@@ -18,11 +18,14 @@ inputs:
   model:
     description: The model to ask, like `claude-sonnet-5-5`. By default, shipcased's.
     default: ""
+  base-url:
+    description: "The app's address for readers, like `https://app.example.com`: it replaces the recorded origin of the pages the tests open. Without it, a localhost address is left out of the text."
+    default: ""
   comment:
     description: Post the release note as one comment on the pull request, updated on every push.
     default: "true"
   artifact-name:
-    description: The name of the artifact holding the whole guide folder.
+    description: "The name of the artifact holding the whole guide folder; guide.html is uploaded as `<artifact-name>.html`. Give each job its own when the action runs more than once in a workflow run (a matrix): it also keeps each job's pull request comment apart."
     default: shipcased-guide
   path:
     description: Run this shipcased binary instead of building one from the action's source.
@@ -62,6 +65,7 @@ runs:
         ROOT: ${{ steps.bin.outputs.dir }}
       run: cargo install --locked --path "$GITHUB_ACTION_PATH/crates/shipcased" --root "$ROOT"
     - name: Write the guide
+      id: run
       shell: bash
       run: '"$GITHUB_ACTION_PATH/action/run.sh"'
       env:
@@ -70,18 +74,21 @@ runs:
         INPUT_OUT: ${{ inputs.out }}
         INPUT_API_KEY: ${{ inputs.anthropic-api-key }}
         INPUT_MODEL: ${{ inputs.model }}
+        INPUT_BASE_URL: ${{ inputs.base-url }}
+        INPUT_ARTIFACT_NAME: ${{ inputs.artifact-name }}
     - name: Upload the guide folder
       id: folder
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.artifact-name }}
         path: ${{ inputs.out }}
-    # guide.html on its own, unzipped: one file that opens in a browser.
+    # guide.html on its own, unzipped: one file that opens in a browser. Unzipped artifacts
+    # are named after the file, so it is uploaded as a copy named <artifact-name>.html.
     - name: Upload guide.html
       id: page
       uses: actions/upload-artifact@v7
       with:
-        path: ${{ inputs.out }}/guide.html
+        path: ${{ steps.run.outputs.page }}
         archive: false
     - name: Comment on the pull request
       if: inputs.comment == 'true' && github.event.pull_request.number
@@ -90,5 +97,6 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         INPUT_OUT: ${{ inputs.out }}
+        INPUT_ARTIFACT_NAME: ${{ inputs.artifact-name }}
         PAGE_URL: ${{ steps.page.outputs.artifact-url }}
         FOLDER_URL: ${{ steps.folder.outputs.artifact-url }}

@@ -18,9 +18,9 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 
-pub use crate::locator::{By, Target};
-pub use crate::steps::{ActionKind, Highlight, Step, steps};
-pub use crate::title::TestTitle;
+pub use crate::locator::Target;
+pub use crate::steps::{ActionKind, Highlight, Step, escape_markdown, steps};
+pub use crate::title::{TestTitle, heading};
 
 /// Reads one trace zip.
 pub fn read_trace(path: &Path) -> Result<Run, TraceError> {
@@ -28,7 +28,8 @@ pub fn read_trace(path: &Path) -> Result<Run, TraceError> {
 }
 
 /// Finds the trace zips under `path`: the file itself, or every `trace*.zip` in a
-/// Playwright `test-results/` directory, sorted by path.
+/// Playwright `test-results/` directory, sorted by path. Of a test that was retried
+/// (`<test>-retry1/`, `<test>-retry2/`, …), only the last attempt is kept.
 pub fn find_traces(path: &Path) -> Result<Vec<PathBuf>, TraceError> {
     if path.is_file() {
         return Ok(vec![path.to_owned()]);
@@ -55,8 +56,37 @@ pub fn find_traces(path: &Path) -> Result<Vec<PathBuf>, TraceError> {
             }
         }
     }
+    // The last attempt of each test: the highest `-retryN` of the same folder name.
+    let mut last: std::collections::BTreeMap<(PathBuf, String), (u32, PathBuf)> =
+        Default::default();
+    for path in found {
+        let (key, retry) = attempt(&path);
+        if last.get(&key).is_none_or(|(seen, _)| retry > *seen) {
+            last.insert(key, (retry, path));
+        }
+    }
+    let mut found: Vec<PathBuf> = last.into_values().map(|(_, path)| path).collect();
     found.sort();
     Ok(found)
+}
+
+/// A trace's test, as its folder without `-retryN` and its file name, and the retry number.
+fn attempt(path: &Path) -> ((PathBuf, String), u32) {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let folder = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if let Some((test, n)) = folder.rsplit_once("-retry")
+        && let Ok(n) = n.parse::<u32>()
+    {
+        return ((dir.with_file_name(test), name), n);
+    }
+    ((dir.to_owned(), name), 0)
 }
 
 /// Why a trace couldn't be read.
@@ -90,7 +120,9 @@ pub struct Run {
     pub playwright_version: Option<String>,
     pub browser: Option<String>,
     pub base_url: Option<String>,
-    pub viewport: Option<Size>,
+    /// Why the test failed, when a call in it (an `expect` included) or the test itself
+    /// recorded an error: its steps don't show a working flow.
+    pub failure: Option<String>,
     /// True when the zip holds the test runner's events (`test.trace`), which carry the
     /// `test.step` titles.
     pub has_runner_events: bool,
@@ -101,12 +133,19 @@ pub struct Run {
 }
 
 impl Run {
-    /// The bytes of a frame's image (JPEG).
-    pub fn frame_image(&self, frame: &Frame) -> Result<Vec<u8>, TraceError> {
-        let mut zip = read::open(&self.source)?;
-        read::entry(&mut zip, &frame.entry).ok_or_else(|| {
-            TraceError::NotATrace(self.source.clone(), format!("missing {}", frame.entry))
-        })
+    /// Opens the trace once to read its frames' images.
+    pub fn frame_reader(&self) -> Result<FrameReader, TraceError> {
+        Ok(FrameReader(read::open(&self.source)?))
+    }
+}
+
+/// Reads frame images from an open trace zip.
+pub struct FrameReader(read::Zip);
+
+impl FrameReader {
+    /// The bytes of a frame's image (JPEG or PNG), or `None` when the entry is missing.
+    pub fn image(&mut self, frame: &Frame) -> Option<Vec<u8>> {
+        read::entry(&mut self.0, &frame.entry)
     }
 }
 
@@ -114,8 +153,6 @@ impl Run {
 #[derive(Debug, Clone)]
 pub struct Action {
     pub call_id: String,
-    /// `Frame`, `Page`, `BrowserContext`, …
-    pub class: String,
     /// `goto`, `click`, `fill`, `expect`, …
     pub method: String,
     pub params: Value,
@@ -129,8 +166,6 @@ pub struct Action {
     pub error: Option<String>,
     /// The `test.step` titles around the call, outermost first.
     pub group: Vec<String>,
-    /// The test runner's title for the call, e.g. `Click`, `Expect "toBeVisible"`.
-    pub runner_title: Option<String>,
     /// The test runner's params, e.g. `{ "locator": "getByRole('button')", "expected": … }`.
     pub runner_params: Option<Value>,
     pub(crate) context: usize,
@@ -146,8 +181,9 @@ pub struct Frame {
     /// The zip entry holding the JPEG.
     pub entry: String,
     pub timestamp: f64,
+    /// The viewport's width when it was recorded, in CSS pixels (the image is often
+    /// smaller): points and boxes are scaled by image width ÷ this.
     pub width: f64,
-    pub height: f64,
     pub(crate) context: usize,
     pub(crate) pos: usize,
 }
@@ -162,12 +198,6 @@ pub struct Point {
 pub struct Rect {
     pub x: f64,
     pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-pub struct Size {
     pub width: f64,
     pub height: f64,
 }

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Posts the release note as the pull request's comment, or edits the one already there: the
-# oldest one a bot (the workflow's token) wrote that starts with the marker. Never fails the
-# job: a fork's pull request gets a read-only token, and the note is in the job summary.
+# oldest one that starts with the marker, which names the artifact so that jobs of a matrix
+# keep their own comment. Never fails the job: a fork's pull request gets a read-only token,
+# and the note is in the job summary.
 set -uo pipefail
 
-readonly marker='<!-- shipcased -->'
+readonly marker="<!-- shipcased:${INPUT_ARTIFACT_NAME:-shipcased-guide} -->"
 
 notice() {
   echo "::notice title=shipcased::$*"
@@ -26,7 +27,10 @@ if [[ -z "$(jq -r '.model // empty' "$INPUT_OUT/steps.json" 2>/dev/null)" ]]; th
   footer+=" · Written without a model; set \`anthropic-api-key\` to have the guide and this note written for non-technical readers."
 fi
 footer+=" · Made by shipcased from the Playwright trace.</sub>"
-body="$marker"$'\n'"$(cat "$INPUT_OUT/release-note.md")"$'\n\n'"$footer"
+note=$(cat "$INPUT_OUT/release-note.md")
+# A zero-width space after each @ so that a name quoted from the pull request doesn't ping.
+note=${note//@/@$'\xe2\x80\x8b'}
+body="$marker"$'\n'"$note"$'\n\n'"$footer"
 
 if ! comments=$(gh api --paginate --slurp "repos/$repo/issues/$number/comments" 2>/dev/null); then
   # Not knowing whether there's one, posting could add a second.
@@ -34,7 +38,7 @@ if ! comments=$(gh api --paginate --slurp "repos/$repo/issues/$number/comments" 
   exit 0
 fi
 existing=$(jq -r --arg marker "$marker" \
-  '[.[][] | select(.user.type == "Bot" and (.body | startswith($marker)))][0].id // empty' \
+  '[.[][] | select(.body | startswith($marker))][0].id // empty' \
   <<<"$comments")
 if [[ -n "$existing" ]]; then
   gh api --method PATCH "repos/$repo/issues/comments/$existing" -f body="$body" >/dev/null 2>&1 \

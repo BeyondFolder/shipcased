@@ -1,10 +1,13 @@
 //! Rendering the guide as Markdown (`guide.md`, images linked) and as one self-contained
 //! HTML page (`guide.html`, images embedded) for people who never open a terminal.
+//!
+//! Step sentences and "you should see" lines are Markdown, with recorded names and values
+//! already escaped. Titles, the intro and headings are plain text, escaped here.
 
 use std::fmt::Write as _;
-use std::path::Path;
 
 use base64::Engine as _;
+use shipcased_trace::escape_markdown;
 
 use crate::guide::{Guide, GuideStep, GuideTest};
 
@@ -13,11 +16,11 @@ const NO_SCREENSHOTS: &str =
 
 pub fn markdown(guide: &Guide) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "# {}\n", guide.title);
-    let _ = writeln!(out, "{}\n", intro(guide));
+    let _ = writeln!(out, "# {}\n", escape_markdown(&guide.title));
+    let _ = writeln!(out, "{}\n", escape_markdown(&intro(guide)));
     for test in &guide.tests {
         if guide.tests.len() > 1 {
-            let _ = writeln!(out, "## {}\n", test.heading);
+            let _ = writeln!(out, "## {}\n", escape_markdown(&test.heading));
         }
         if !test.has_screenshots {
             let _ = writeln!(out, "> {NO_SCREENSHOTS}\n");
@@ -25,7 +28,7 @@ pub fn markdown(guide: &Guide) -> String {
         let level = if guide.tests.len() > 1 { "###" } else { "##" };
         for (title, steps) in test.sections() {
             if let Some(title) = title {
-                let _ = writeln!(out, "{level} {title}\n");
+                let _ = writeln!(out, "{level} {}\n", escape_markdown(&title));
             }
             for step in steps {
                 markdown_step(&mut out, step);
@@ -48,9 +51,6 @@ fn written_by(model: &str) -> String {
 
 fn markdown_step(out: &mut String, step: &GuideStep) {
     let _ = writeln!(out, "**Step {}.** {}\n", step.number, step.step.text);
-    if let Some(error) = &step.step.error {
-        let _ = writeln!(out, "> This step failed in the test run: {error}\n");
-    }
     if let Some(screenshot) = &step.screenshot {
         let _ = writeln!(
             out,
@@ -82,34 +82,39 @@ fn intro(guide: &Guide) -> String {
     )
 }
 
-/// `Click the **Save** button.` → `Click the Save button.`
+/// `Click the **Save** button.` → `Click the Save button.` Markdown escapes stay, as the
+/// alt text is Markdown too.
 fn plain(text: &str) -> String {
     text.replace("**", "").replace('`', "")
 }
 
-/// Escapes HTML, then turns `**bold**` and `` `code` `` into tags.
+/// Turns the Markdown of a step (`**bold**`, `` `code` ``, `\*` escapes) into HTML, with
+/// everything else escaped.
 fn inline(text: &str) -> String {
-    let escaped = escape(text);
-    let mut out = String::with_capacity(escaped.len());
+    let mut out = String::with_capacity(text.len());
     let mut bold = false;
     let mut code = false;
-    let mut rest = escaped.as_str();
-    while let Some(i) = rest.find(['*', '`']) {
-        out.push_str(&rest[..i]);
-        if rest[i..].starts_with("**") {
-            out.push_str(if bold { "</strong>" } else { "<strong>" });
-            bold = !bold;
-            rest = &rest[i + 2..];
-        } else if rest[i..].starts_with('`') {
-            out.push_str(if code { "</code>" } else { "<code>" });
-            code = !code;
-            rest = &rest[i + 1..];
-        } else {
-            out.push('*');
-            rest = &rest[i + 1..];
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '`' => {
+                out.push_str(if code { "</code>" } else { "<code>" });
+                code = !code;
+            }
+            // Inside code, Markdown reads nothing else.
+            _ if code => out.push_str(&escape(&c.to_string())),
+            '\\' if chars.peek().is_some_and(char::is_ascii_punctuation) => {
+                let next = chars.next().unwrap_or(c);
+                out.push_str(&escape(&next.to_string()));
+            }
+            '*' if chars.peek() == Some(&'*') => {
+                chars.next();
+                out.push_str(if bold { "</strong>" } else { "<strong>" });
+                bold = !bold;
+            }
+            _ => out.push_str(&escape(&c.to_string())),
         }
     }
-    out.push_str(rest);
     if code {
         out.push_str("</code>");
     }
@@ -126,19 +131,18 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// An image from the output directory as a `data:` URL, so the page works on its own.
-fn embedded(out_dir: &Path, relative: &str) -> Result<String, String> {
-    let path = out_dir.join(relative);
-    let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+/// A screenshot as a `data:` URL, so the page works on its own.
+fn embedded(guide: &Guide, relative: &str) -> String {
+    let bytes = guide.images.get(relative).map_or(&[][..], Vec::as_slice);
     let mime = if relative.ends_with(".png") {
         "image/png"
     } else {
         "image/jpeg"
     };
-    Ok(format!(
+    format!(
         "data:{mime};base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)
-    ))
+    )
 }
 
 const STYLE: &str = r#"
@@ -157,14 +161,13 @@ h3 { font-size: 19px; margin: 36px 0 12px; padding-top: 8px; border-top: 1px sol
 .step img, .result img { display: block; width: 100%; height: auto; margin-top: 14px; border: 1px solid var(--line); border-radius: 8px; }
 .see { margin: 14px 0 0; padding: 10px 14px; background: #f0faf3; border-radius: 8px; color: #1f5b35; font-size: 15px; }
 .see ul { margin: 4px 0 0; padding-left: 20px; }
-.failed { margin-top: 12px; padding: 10px 14px; background: #fff0f0; border-radius: 8px; color: #8a1c1c; }
 .note { padding: 12px 16px; background: #fff8e6; border-radius: 8px; color: #6b4d00; }
 .result { margin: 24px 0; }
 code { font: 0.92em ui-monospace, SFMono-Regular, Menlo, monospace; background: #eef0f6; padding: 1px 5px; border-radius: 4px; }
 footer { margin-top: 48px; color: var(--muted); font-size: 14px; }
 "#;
 
-pub fn html(guide: &Guide, out_dir: &Path) -> Result<String, String> {
+pub fn html(guide: &Guide) -> String {
     let mut out = String::new();
     let _ = write!(
         out,
@@ -176,7 +179,7 @@ pub fn html(guide: &Guide, out_dir: &Path) -> Result<String, String> {
         intro = escape(&intro(guide)),
     );
     for test in &guide.tests {
-        html_test(&mut out, guide, test, out_dir)?;
+        html_test(&mut out, guide, test);
     }
     let _ = write!(
         out,
@@ -190,15 +193,10 @@ pub fn html(guide: &Guide, out_dir: &Path) -> Result<String, String> {
                 escape(model)
             ))
     );
-    Ok(out)
+    out
 }
 
-fn html_test(
-    out: &mut String,
-    guide: &Guide,
-    test: &GuideTest,
-    out_dir: &Path,
-) -> Result<(), String> {
+fn html_test(out: &mut String, guide: &Guide, test: &GuideTest) {
     let several = guide.tests.len() > 1;
     if several {
         let _ = writeln!(out, "<h2>{}</h2>", escape(&test.heading));
@@ -218,20 +216,13 @@ fn html_test(
                 n = step.number,
                 text = inline(&step.step.text),
             );
-            if let Some(error) = &step.step.error {
-                let _ = writeln!(
-                    out,
-                    "<p class=\"failed\">This step failed in the test run: {}</p>",
-                    escape(error)
-                );
-            }
             if let Some(screenshot) = &step.screenshot {
                 let _ = writeln!(
                     out,
                     "<img src=\"{}\" alt=\"Step {}: {}\" loading=\"lazy\">",
-                    embedded(out_dir, screenshot)?,
+                    embedded(guide, screenshot),
                     step.number,
-                    escape(&plain(&step.step.text)),
+                    escape(&unescape(&plain(&step.step.text))),
                 );
             }
             if !step.step.expectations.is_empty() {
@@ -248,10 +239,22 @@ fn html_test(
         let _ = writeln!(
             out,
             "<div class=\"result\"><strong>Result:</strong><img src=\"{}\" alt=\"The page at the end\" loading=\"lazy\"></div>",
-            embedded(out_dir, result)?
+            embedded(guide, result)
         );
     }
-    Ok(())
+}
+
+/// Drops Markdown's backslash escapes: `a\*b` → `a*b`.
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek().is_some_and(char::is_ascii_punctuation) {
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -265,5 +268,10 @@ mod tests {
             "Click the <strong>&lt;New&gt;</strong> button, then <code>#id</code>."
         );
         assert_eq!(inline("a * b"), "a * b");
+        assert_eq!(
+            inline("Type “\\<img\\> a\\*\\*b” in **x**, `a**b<`."),
+            "Type “&lt;img&gt; a**b” in <strong>x</strong>, <code>a**b&lt;</code>."
+        );
+        assert_eq!(unescape("a\\*b\\\\c"), "a*b\\c");
     }
 }

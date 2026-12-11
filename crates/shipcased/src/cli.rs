@@ -76,6 +76,13 @@ pub struct GuideArgs {
     #[arg(long)]
     pub no_model: bool,
 
+    /// The app's address for readers, e.g. `https://app.example.com`: it replaces the
+    /// origin of the addresses the test opened in the guide's text. Without it, a local
+    /// address (localhost, 127.0.0.1) is left out: "Open the app.", "Open the **/invoices**
+    /// page.". steps.json keeps the recorded address.
+    #[arg(long, value_name = "URL")]
+    pub base_url: Option<String>,
+
     /// Where the release note points readers for the guide. Defaults to `guide.html`, next
     /// to it.
     #[arg(long, value_name = "URL", default_value = "guide.html")]

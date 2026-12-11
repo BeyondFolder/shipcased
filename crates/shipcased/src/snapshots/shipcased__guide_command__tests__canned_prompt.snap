@@ -1,6 +1,5 @@
 ---
 source: crates/shipcased/src/guide_command.rs
-assertion_line: 419
 expression: canned.prompt.borrow()
 ---
 # Pull request: Invoices: send and mark as paid
@@ -13,7 +12,7 @@ Customers can email an invoice and mark it as paid.
 
 ### Section starting at step 1: Open the invoices page
 
-Step 1: Open **http://localhost:4173/**.
+Step 1: Open the app.
   You should see: The **Invoices** heading is shown.
 
 ### Section starting at step 2: Start a new invoice
@@ -43,7 +42,7 @@ Step 8: Click the **Mark INV-1044 as paid** button.
 
 ### Section starting at step 9: Open the invoices page
 
-Step 9: Open **http://localhost:4173/**.
+Step 9: Open the app.
 
 ### Section starting at step 10: Show only unpaid invoices
 

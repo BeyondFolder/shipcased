@@ -4,7 +4,9 @@
 
 use std::fmt::Write as _;
 
-use crate::context::Context;
+use shipcased_trace::escape_markdown;
+
+use crate::context::{Context, first_chars};
 use crate::guide::Guide;
 use crate::write::Answer;
 
@@ -26,13 +28,13 @@ pub fn written(answer: &Answer, link: &str) -> String {
 pub fn plain(guide: &Guide, context: &Context, link: &str) -> String {
     let mut out = String::new();
     let title = context.pr_title.as_deref().unwrap_or(&guide.title);
-    let _ = writeln!(out, "## {}\n", title.trim());
+    let _ = writeln!(out, "## {}\n", escape_markdown(title.trim()));
     if let Some(summary) = context.pr_body.as_deref().and_then(summary) {
         let _ = writeln!(out, "{summary}\n");
     }
     out.push_str("What you can do:\n\n");
     for test in &guide.tests {
-        let _ = writeln!(out, "- {}", test.heading);
+        let _ = writeln!(out, "- {}", escape_markdown(&test.heading));
     }
     let _ = writeln!(out, "\n{}", pointer(link));
     out
@@ -70,8 +72,8 @@ fn summary(body: &str) -> Option<String> {
                 && !block.starts_with("* [")
                 && !block.starts_with("```")
         })?;
-    Some(match paragraph.char_indices().nth(MAX_SUMMARY) {
-        Some((at, _)) => format!("{}…", paragraph[..at].trim_end()),
+    Some(match first_chars(&paragraph, MAX_SUMMARY) {
+        Some(kept) => format!("{}…", kept.trim_end()),
         None => paragraph,
     })
 }
@@ -89,5 +91,14 @@ mod tests {
             "Customers can now mark an invoice as paid.\nIt shows in the list."
         );
         assert_eq!(summary("<!-- only a hint -->\n## Summary\n"), None);
+    }
+
+    #[test]
+    fn a_long_summary_is_cut_at_600_characters() {
+        let long = format!("{} tail", "é".repeat(MAX_SUMMARY));
+        assert_eq!(
+            summary(&long).unwrap(),
+            format!("{}…", "é".repeat(MAX_SUMMARY))
+        );
     }
 }

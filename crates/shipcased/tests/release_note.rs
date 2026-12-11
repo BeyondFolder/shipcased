@@ -101,3 +101,28 @@ fn a_model_that_cannot_be_reached_never_fails_the_run() {
     assert_eq!(run.code, 0, "{run:#?}");
     assert!(run.stderr.contains("isn't an Anthropic model"), "{run:#?}");
 }
+
+#[test]
+fn a_key_pasted_with_a_newline_still_reaches_the_model() {
+    let out = tempfile::tempdir().unwrap();
+    let run = shipcased_with(
+        &[
+            "guide",
+            "--trace",
+            create_invoice_trace().to_str().unwrap(),
+            "--out",
+            out.path().to_str().unwrap(),
+        ],
+        &[
+            ("ANTHROPIC_API_KEY", "not-a-key\n"),
+            ("ANTHROPIC_BASE_URL", "http://127.0.0.1:9"),
+        ],
+    );
+    assert_eq!(run.code, 0, "{run:#?}");
+    // The request was made (and found nothing listening), not refused as a bad header.
+    assert!(
+        run.stderr.contains("the model's text wasn't used"),
+        "{run:#?}"
+    );
+    assert!(!run.stderr.contains("header"), "{run:#?}");
+}

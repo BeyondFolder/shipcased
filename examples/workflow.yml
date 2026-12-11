@@ -32,7 +32,8 @@ jobs:
           npx playwright install --with-deps chromium
           npx playwright test
       - uses: BeyondFolder/shipcased@main
-        # Make a guide from the tests that passed even when another one failed.
+        # Make a guide even when a test failed: failed tests are left out of it, with a
+        # warning, and of a retried test only the last attempt counts.
         if: success() || failure()
         with:
           trace: examples/demo-app/test-results

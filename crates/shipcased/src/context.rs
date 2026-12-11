@@ -34,13 +34,15 @@ pub struct Context {
 
 impl Context {
     /// From the flags, then the GitHub Actions event at `event_path` for what the flags
-    /// leave out. A flag that can't be honoured (an unreadable file, a revision git doesn't
-    /// know) is an error; a range from the event that can't be read is only a warning, since
-    /// a shallow checkout doesn't have the base commit.
+    /// leave out. The commits are read only `for_model`: nothing else uses them. A flag that
+    /// can't be honoured (an unreadable file, a revision git doesn't know) is an error; a
+    /// range from the event that can't be read is only a warning, since a shallow checkout
+    /// doesn't have the base commit.
     pub fn gather(
         args: &GuideArgs,
         event_path: Option<&Path>,
         repo: &Path,
+        for_model: bool,
         warnings: &mut Vec<String>,
     ) -> Result<Self, String> {
         let event = event_path.and_then(read_event);
@@ -69,6 +71,9 @@ impl Context {
             pr.and_then(|pr| pr[side]["sha"].as_str())
                 .map(str::to_owned)
         };
+        if !for_model {
+            return Ok(context);
+        }
         match (&args.base, sha("base"), sha("head")) {
             (Some(base), _, _) => context.read_range(repo, base, &args.head)?,
             (None, Some(base), Some(head)) => {
@@ -138,8 +143,24 @@ fn read_event(path: &Path) -> Option<Value> {
 
 /// `text`, cut to `max` characters with a mark where it was cut.
 fn cut(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((at, _)) => format!("{}\n[… cut for size]", &text[..at]),
+    match first_chars(text, max) {
+        Some(kept) => format!("{kept}\n[… cut for size]"),
         None => text.to_owned(),
+    }
+}
+
+/// The first `max` characters of `text`, or `None` when it is no longer than that.
+pub(crate) fn first_chars(text: &str, max: usize) -> Option<&str> {
+    text.char_indices().nth(max).map(|(at, _)| &text[..at])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_text_is_cut_at_a_character_with_a_mark() {
+        assert_eq!(cut("héllo", 5), "héllo");
+        assert_eq!(cut("héllo", 2), "hé\n[… cut for size]");
     }
 }

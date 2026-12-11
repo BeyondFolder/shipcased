@@ -8,7 +8,7 @@ Built on [assertrust](https://github.com/BeyondFolder/assertrust)'s engine (Apac
 
 ## Quick start
 
-You need Rust 1.97.1 or newer, and Playwright tests that record traces.
+You need Rust 1.97.1 or newer, and Playwright tests that record traces. The repository is private until launch, so the `cargo install --git` line below and the Action's `uses: BeyondFolder/shipcased@main` work only for people with access until then.
 
 ```sh
 cargo install --git https://github.com/BeyondFolder/shipcased shipcased
@@ -39,18 +39,32 @@ cargo run -- guide --trace examples/demo-app/test-results --out out
 - `release-note.md`: a short note for users about what changed, pointing to the guide.
 - `steps.json`: the steps as data (schema in `docs/architecture.md`).
 
-Each `test.step('Create the invoice', …)` becomes a section heading. Each passing `expect` becomes a "You should see" line under the step before it. Navigations, clicks, typing, key presses, choosing an option, ticking a checkbox, hovering and uploads become steps; everything else in the test is left out.
+Each `test.step('Create the invoice', …)` becomes a section heading. A passing `expect` on an element becomes a "You should see" line under the step before it when it checks that the element is visible or hidden, its text, value or count, or that it is checked, enabled or disabled; other checks (`toHaveURL`, `toHaveTitle`, `toHaveAttribute`, `toHaveClass`, screenshots) are left out. Navigations, clicks, typing, key presses, choosing an option, ticking a checkbox, hovering and uploads become steps; everything else in the test is left out.
+
+Only passing tests make a guide: a test with a failed step or check is left out with a warning, so a broken flow is never shown as working, and of a retried test only the last attempt counts. If every test failed, there is no guide and shipcased exits with code 2.
+
+Addresses the test opened: `--base-url https://app.example.com` puts your app's address in their place in the text (`steps.json` keeps the recorded one). Without it, a local address is left out: "Open the app." for `/`, "Open the **/invoices** page." otherwise.
+
+### What the guide shows of your test data
+
+A guide is made from what the test typed, and it is meant to be shared: every value typed, chosen or checked shows in `guide.md`, `guide.html`, `steps.json`, and the text sent to the model. Text typed into a field that looks secret is left out everywhere (the step reads "Fill in the **Password** field."): a field whose label, name, placeholder, test id or selector mentions a password, secret, token, API key, one-time code (OTP, MFA, 2FA), PIN, card number, CVV/CVC, security code or private key, `input[type=password]` included. The screenshots show what the page showed, so a password field shows dots.
+
+Anything else stays in, so keep it out of the traces you make guides from:
+- Use made-up data in those tests, not real customers or credentials.
+- Log in where no guide is made from: a setup project (`auth.setup.ts`) writes its own trace under `test-results/` too, so turn traces off for it (`use: { trace: 'off' }` in that project) or point `--trace` at the folders of the tests you want. Reusing a saved login (`storageState`) keeps the login out of every other test's trace.
+- A field that holds a secret but isn't named like one: name it like one (a label or test id with "secret" or "token" in it), or fill it in a test you don't make guides from.
 
 ## With or without a model
 
 **Without a key**, everything works offline. The steps are sentences built from your locators: `getByRole('button', { name: 'Create invoice' })` becomes "Click the **Create invoice** button." The release note is the pull request's title, the first paragraph of its description, and the names of the tests.
 
-**With `ANTHROPIC_API_KEY` set**, a Claude model rewrites the text for non-technical readers: a real title, an intro saying what the feature is for, clearer step sentences and section headings, and a release note in plain words. It is sent the pull request's title and description, its commit messages, the names of the changed files, and the steps as text. Screenshots and diffs are not sent.
+**With `ANTHROPIC_API_KEY` set**, a Claude model rewrites the text for non-technical readers: a real title, an intro saying what the feature is for, clearer step sentences and section headings, and a release note in plain words. It is sent the pull request's title and description, its commit messages, the names of the changed files, and the steps as text, which hold what the test typed (except in fields that look secret, see above). Screenshots and diffs are not sent.
 
 The recorded steps stay the ground truth, and shipcased checks that instead of trusting the model:
 
 - The model returns one sentence per step number. An answer that adds, drops, merges or reorders steps or sections is thrown away, and the plain text is kept.
 - A step sentence that names something on screen that the recorded step and its checks don't, leaves out a name the recorded step has, or drops the value typed keeps its recorded sentence, with a warning.
+- The text is plain prose. A title, intro, heading or release note with a link, a web address, an image, HTML or an @mention is thrown away with the rest of the answer; a step sentence with one that the recording doesn't hold keeps its recorded sentence. So text in a pull request or commit can't make the guide or the comment carry a link.
 - If the model can't be reached or answers badly, the run still succeeds with the plain text, and says why on stderr and in `steps.json`'s `warnings`.
 
 `--model` (or `SHIPCASED_MODEL`) picks the model; the default is `claude-sonnet-5-5`. `--no-model` turns it off even when a key is set.
@@ -59,6 +73,8 @@ Where the pull request comes from:
 
 - `--pr-title`, and `--pr-body` or `--pr-body-file`. In GitHub Actions they are read from the event (`$GITHUB_EVENT_PATH`) when not given.
 - `--base <rev>` (and `--head`, default `HEAD`) for the commits: what head adds since it split off from base. In GitHub Actions, the pull request's base and head, which need the full history: check out with `fetch-depth: 0`.
+
+The model is asked only when there is a key: without one, the commits aren't read.
 
 `--guide-link <url>` sets where the release note points for the guide (default `guide.html`, next to it).
 
@@ -87,9 +103,9 @@ jobs:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }} # optional
 ```
 
-The action writes the guide and uploads the folder as the `shipcased-guide` artifact, plus `guide.html` on its own as a second artifact that opens in a browser. It adds the release note to the job summary and posts it as one comment on the pull request, edited on later pushes instead of posted again. The comment links to both artifacts and says when the text was written without a model. A full example that runs the demo app's tests: [`examples/workflow.yml`](examples/workflow.yml).
+The action writes the guide and uploads the folder as the `shipcased-guide` artifact, plus `guide.html` on its own as a second artifact, `shipcased-guide.html`, that opens in a browser. It adds the release note to the job summary and posts it as one comment on the pull request, edited on later pushes instead of posted again. The comment links to both artifacts and says when the text was written without a model; an @name in it doesn't notify anyone. When the action runs more than once in a workflow run (a matrix of browsers or shards), give each job its own `artifact-name`: it names both artifacts and keeps each job's comment apart. A full example that runs the demo app's tests: [`examples/workflow.yml`](examples/workflow.yml).
 
-Inputs: `trace` (default `test-results`), `out` (default `shipcased-guide`), `anthropic-api-key`, `model`, `comment` (default `true`), `artifact-name`, `path` (a shipcased binary to run instead of building one) and `github-token`. Output: `guide-url`, the address of `guide.html`.
+Inputs: `trace` (default `test-results`), `out` (default `shipcased-guide`), `anthropic-api-key`, `model`, `base-url`, `comment` (default `true`), `artifact-name`, `path` (a shipcased binary to run instead of building one) and `github-token`. Output: `guide-url`, the address of `guide.html`.
 
 There are no release binaries yet, so the action builds shipcased from its own source with the runner's cargo and caches the build. The first run on each new version of the action builds it, which takes a while; later runs restore it from the cache. Once releases exist, the action will download a binary instead.
 
@@ -107,7 +123,7 @@ There are no release binaries yet, so the action builds shipcased from its own s
 - The model is Claude only (Anthropic's API).
 - Only Playwright traces, verified on Playwright 1.66 with Chromium. Older trace formats are read on a best-effort basis, without fixtures to prove them.
 - The checks on the model's text are structural: they catch added, dropped or reordered steps and names that aren't in the recording, not every wrong word. The intro and release note are only as accurate as the pull request's description.
-- The GitHub Action has not been run on GitHub's runners yet.
+- The GitHub Action has not been run on GitHub's runners yet (CI runs it on the test fixtures once the workflow runs there).
 
 ## Building
 

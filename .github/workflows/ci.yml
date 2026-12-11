@@ -28,3 +28,20 @@ jobs:
       - run: cargo doc --no-deps --workspace --locked
         env:
           RUSTDOCFLAGS: -D warnings
+
+  action:
+    name: the action on the fixtures
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # shellcheck is preinstalled on GitHub's Ubuntu runners.
+      - run: shellcheck action/*.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked
+      # The composite action itself, with the binary just built and no comment.
+      - uses: ./
+        with:
+          trace: crates/shipcased/tests/fixtures/demo-results
+          path: target/debug/shipcased
+          comment: "false"

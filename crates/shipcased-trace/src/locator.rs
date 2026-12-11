@@ -7,7 +7,8 @@
 /// What an action points at, as far as the selector says.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Target {
-    /// The accessible name, label, text or placeholder, e.g. `+ New invoice`.
+    /// The accessible name, label, text or placeholder, e.g. `+ New invoice`, or the CSS
+    /// selector.
     pub name: Option<String>,
     /// The ARIA role from `getByRole`, e.g. `button`.
     pub role: Option<String>,
@@ -16,6 +17,7 @@ pub struct Target {
     pub by: By,
 }
 
+/// How a target was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum By {
     Role,
@@ -48,7 +50,12 @@ impl Target {
             By::Label | By::Placeholder => fallback_noun.or(Some("field")),
             By::Role | By::Text | By::AltText | By::Title | By::TestId | By::Css => fallback_noun,
         });
-        match (&self.name, noun) {
+        // A CSS selector is shown as code, where Markdown reads nothing as markup.
+        let name = self.name.as_deref().map(|name| match self.by {
+            By::Css if !name.contains('`') => format!("`{name}`"),
+            _ => crate::escape_markdown(name),
+        });
+        match (name, noun) {
             (Some(name), Some(noun)) => format!("the **{name}** {noun}"),
             (Some(name), None) => format!("**{name}**"),
             (None, Some(noun)) => format!("the {noun}"),
@@ -175,7 +182,7 @@ fn by(kind: By, body: &str) -> Target {
 fn css(selector: &str) -> Target {
     let selector = selector.strip_prefix("css=").unwrap_or(selector);
     Target {
-        name: (!selector.is_empty()).then(|| format!("`{selector}`")),
+        name: (!selector.is_empty()).then(|| selector.to_owned()),
         role: None,
         by: By::Css,
     }

@@ -25,6 +25,10 @@ pub struct Guide {
     /// Things the reader of the output should know: a trace that couldn't be read, a test
     /// with no screenshots.
     pub warnings: Vec<String>,
+    /// The screenshots written, by their path relative to the output directory, kept to
+    /// embed in `guide.html`.
+    #[serde(skip)]
+    pub images: BTreeMap<String, Vec<u8>>,
 }
 
 /// One test: one trace zip.
@@ -80,23 +84,5 @@ impl GuideTest {
             }
         }
         sections
-    }
-}
-
-/// `create an invoice` → `Create an invoice`, with its `describe` names in front.
-pub fn heading(test: Option<&TestTitle>, fallback: &str) -> String {
-    let Some(test) = test else {
-        return capitalize(fallback);
-    };
-    let mut parts: Vec<String> = test.suites.iter().map(|s| capitalize(s)).collect();
-    parts.push(capitalize(&test.name));
-    parts.join(" › ")
-}
-
-fn capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
     }
 }

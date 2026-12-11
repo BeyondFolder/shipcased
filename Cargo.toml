@@ -29,3 +29,14 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# The image codecs at opt-level 0 make each run of the tests' fixtures take seconds; built
+# optimised, the test suite runs about four times faster.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.zune-core]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3

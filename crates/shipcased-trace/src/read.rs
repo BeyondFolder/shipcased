@@ -9,9 +9,9 @@ use std::path::Path;
 use serde_json::Value;
 use zip::ZipArchive;
 
-use crate::{Action, Frame, Point, Rect, Run, Size, TraceError, title};
+use crate::{Action, Frame, Point, Rect, Run, TraceError, title};
 
-type Zip = ZipArchive<BufReader<File>>;
+pub(crate) type Zip = ZipArchive<BufReader<File>>;
 
 pub(crate) fn open(path: &Path) -> Result<Zip, TraceError> {
     let file = File::open(path).map_err(|err| TraceError::Io(path.to_owned(), err))?;
@@ -19,11 +19,19 @@ pub(crate) fn open(path: &Path) -> Result<Zip, TraceError> {
         .map_err(|err| TraceError::NotATrace(path.to_owned(), err.to_string()))
 }
 
+/// The most an entry may hold. A real trace's largest entry, its event file, is a few MB;
+/// a crafted zip can declare or inflate to gigabytes.
+const MAX_ENTRY: u64 = 256 * 1024 * 1024;
+
+/// An entry's bytes, or `None` when it is missing, unreadable or larger than [`MAX_ENTRY`].
 pub(crate) fn entry(zip: &mut Zip, name: &str) -> Option<Vec<u8>> {
-    let mut file = zip.by_name(name).ok()?;
+    let file = zip.by_name(name).ok()?;
+    if file.size() > MAX_ENTRY {
+        return None;
+    }
     let mut bytes = Vec::with_capacity(usize::try_from(file.size()).unwrap_or(0));
-    file.read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    file.take(MAX_ENTRY + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_ENTRY).then_some(bytes)
 }
 
 fn lines(bytes: &[u8]) -> impl Iterator<Item = Value> + '_ {
@@ -62,10 +70,12 @@ pub(crate) fn read(path: &Path) -> Result<Run, TraceError> {
     }
     context_files.sort();
 
-    let runner = entry(&mut zip, "test.trace").map(|bytes| runner_calls(&bytes));
+    let runner_bytes = entry(&mut zip, "test.trace");
+    let runner = runner_bytes.as_deref().map(runner_calls);
     let mut run = Run {
         source: path.to_owned(),
         has_runner_events: runner.is_some(),
+        failure: runner_bytes.as_deref().and_then(runner_failure),
         ..Run::default()
     };
     let mut stack_files = Vec::new();
@@ -87,6 +97,9 @@ pub(crate) fn read(path: &Path) -> Result<Run, TraceError> {
         }
     }
     run.actions.sort_by(|a, b| a.start.total_cmp(&b.start));
+    if run.failure.is_none() {
+        run.failure = run.actions.iter().find_map(|action| action.error.clone());
+    }
 
     let sources: Vec<String> = names
         .iter()
@@ -99,6 +112,15 @@ pub(crate) fn read(path: &Path) -> Result<Run, TraceError> {
         })
     });
     Ok(run)
+}
+
+/// The first error the test runner recorded: a failed call or step, or the test's own error.
+fn runner_failure(bytes: &[u8]) -> Option<String> {
+    lines(bytes).find_map(|event| match event["type"].as_str() {
+        Some("error") => error_message(&event),
+        Some("after") => error_message(&event["error"]),
+        _ => None,
+    })
 }
 
 fn runner_calls(bytes: &[u8]) -> HashMap<String, RunnerCall> {
@@ -124,12 +146,15 @@ fn runner_calls(bytes: &[u8]) -> HashMap<String, RunnerCall> {
 }
 
 /// The `test.step` titles around a call, outermost first. A call in a hook gets the hook's
-/// title ("Before Hooks") when no step is closer.
+/// title ("Before Hooks") when no step is closer. The walk stops after [`MAX_DEPTH`]
+/// parents, so a `parentId` cycle in a broken trace can't loop forever.
 fn group(id: &str, runner: &HashMap<String, RunnerCall>) -> Vec<String> {
+    const MAX_DEPTH: usize = 64;
     let mut path = Vec::new();
     let mut hook = None;
     let mut current = runner.get(id).and_then(|call| call.parent.as_deref());
-    while let Some(parent_id) = current {
+    for _ in 0..MAX_DEPTH {
+        let Some(parent_id) = current else { break };
         let Some(parent) = runner.get(parent_id) else {
             break;
         };
@@ -178,23 +203,13 @@ fn read_context(
                     .base_url
                     .take()
                     .or_else(|| options["baseURL"].as_str().map(str::to_owned));
-                if run.viewport.is_none()
-                    && let (Some(width), Some(height)) = (
-                        options["viewport"]["width"].as_f64(),
-                        options["viewport"]["height"].as_f64(),
-                    )
-                {
-                    run.viewport = Some(Size { width, height });
-                }
             }
             "before" => {
                 let Some(id) = event["callId"].as_str() else {
                     continue;
                 };
-                let runner_call = runner.and_then(|calls| calls.get(id));
                 let action = Action {
                     call_id: id.to_owned(),
-                    class: event["class"].as_str().unwrap_or_default().to_owned(),
                     method: event["method"].as_str().unwrap_or_default().to_owned(),
                     params: event["params"].clone(),
                     start: event["startTime"].as_f64().unwrap_or_default(),
@@ -203,8 +218,9 @@ fn read_context(
                     bbox: None,
                     error: None,
                     group: runner.map(|calls| group(id, calls)).unwrap_or_default(),
-                    runner_title: runner_call.map(|call| call.title.clone()),
-                    runner_params: runner_call.map(|call| call.params.clone()),
+                    runner_params: runner
+                        .and_then(|calls| calls.get(id))
+                        .map(|call| call.params.clone()),
                     context,
                     input_pos: pos,
                     has_input: false,
@@ -247,7 +263,6 @@ fn read_context(
                     entry,
                     timestamp: event["timestamp"].as_f64().unwrap_or_default(),
                     width: event["width"].as_f64().unwrap_or_default(),
-                    height: event["height"].as_f64().unwrap_or_default(),
                     context,
                     pos,
                 });
@@ -283,4 +298,35 @@ fn error_message(value: &Value) -> Option<String> {
         .or_else(|| value.as_str())
         .unwrap_or("failed");
     Some(message.lines().next().unwrap_or(message).to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_parent_cycle_ends() {
+        let call = |parent: &str| RunnerCall {
+            parent: Some(parent.to_owned()),
+            method: "test.step".to_owned(),
+            title: "Step".to_owned(),
+            params: Value::Null,
+        };
+        let runner = HashMap::from([("a".to_owned(), call("b")), ("b".to_owned(), call("a"))]);
+        assert_eq!(group("a", &runner).len(), 64);
+    }
+
+    #[test]
+    fn a_failed_call_or_test_error_in_the_runner_events_is_the_failure() {
+        let ok = b"{\"type\":\"after\",\"callId\":\"1\"}\n";
+        assert_eq!(runner_failure(ok), None);
+        let failed =
+            b"{\"type\":\"after\",\"callId\":\"1\",\"error\":{\"message\":\"Timed out\\nmore\"}}\n";
+        assert_eq!(runner_failure(failed).as_deref(), Some("Timed out"));
+        let error = b"{\"type\":\"error\",\"message\":\"Test timeout of 30000ms exceeded.\"}\n";
+        assert_eq!(
+            runner_failure(error).as_deref(),
+            Some("Test timeout of 30000ms exceeded.")
+        );
+    }
 }

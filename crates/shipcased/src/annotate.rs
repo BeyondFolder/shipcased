@@ -4,8 +4,8 @@
 use std::io::Cursor;
 
 use image::codecs::jpeg::JpegEncoder;
-use image::{ImageFormat, Rgb, RgbImage};
-use shipcased_trace::{Highlight, Point, Rect, Size};
+use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+use shipcased_trace::{Highlight, Point, Rect};
 
 /// The highlight's colour: a saturated orange that stands out on light and dark pages.
 const ACCENT: Rgb<u8> = Rgb([255, 90, 31]);
@@ -21,36 +21,44 @@ pub struct Encoded {
     pub extension: &'static str,
 }
 
-/// Whether a frame is blank: one flat colour, as a page shows before it paints.
-pub fn is_blank(bytes: &[u8]) -> bool {
-    let Ok(image) = image::load_from_memory(bytes) else {
-        return true;
-    };
-    let image = image.to_luma8();
+/// A frame's image, decoded, or `None` when it can't be decoded or is blank: one flat
+/// colour, as a page shows before it paints.
+pub fn decode(bytes: &[u8]) -> Option<DynamicImage> {
+    let image = image::load_from_memory(bytes).ok()?;
     let (mut low, mut high) = (u8::MAX, u8::MIN);
-    for pixel in image.pixels().step_by(97) {
+    for pixel in image.to_luma8().pixels().step_by(97) {
         low = low.min(pixel.0[0]);
         high = high.max(pixel.0[0]);
     }
-    high.saturating_sub(low) < 12
+    (high.saturating_sub(low) >= 12).then_some(image)
 }
 
-/// Draws the highlight on `bytes` (a JPEG or PNG frame). `viewport` is the page size in
-/// CSS pixels, which the point and box are measured in.
+/// Draws the highlight on a frame: `bytes` as recorded (JPEG or PNG), `image` decoded from
+/// them. `css_width` is the viewport's width when the frame was recorded, in the CSS
+/// pixels the point and box are measured in. With nothing to draw, the bytes are kept.
 pub fn annotate(
-    bytes: &[u8],
+    bytes: Vec<u8>,
+    image: DynamicImage,
     highlight: Highlight,
     point: Option<Point>,
     bbox: Option<Rect>,
-    viewport: Option<Size>,
+    css_width: f64,
 ) -> Result<Encoded, String> {
-    let format = image::guess_format(bytes).map_err(|err| err.to_string())?;
-    let mut image = image::load_from_memory(bytes)
-        .map_err(|err| err.to_string())?
-        .to_rgb8();
-    let scale = viewport.map_or(1.0, |viewport| {
-        f64::from(image.width()) / viewport.width.max(1.0)
-    });
+    let format = image::guess_format(&bytes).map_err(|err| err.to_string())?;
+    let extension = if format == ImageFormat::Png {
+        "png"
+    } else {
+        "jpg"
+    };
+    if highlight == Highlight::None || (bbox.is_none() && point.is_none()) {
+        return Ok(Encoded { bytes, extension });
+    }
+    let mut image = image.into_rgb8();
+    let scale = if css_width > 0.0 {
+        f64::from(image.width()) / css_width
+    } else {
+        1.0
+    };
 
     let scaled_box = bbox.map(|rect| Rect {
         x: rect.x * scale - PADDING,
@@ -85,17 +93,15 @@ pub fn annotate(
     }
 
     let mut out = Cursor::new(Vec::new());
-    let extension = if format == ImageFormat::Png {
+    if format == ImageFormat::Png {
         image
             .write_to(&mut out, ImageFormat::Png)
             .map_err(|err| err.to_string())?;
-        "png"
     } else {
         JpegEncoder::new_with_quality(&mut out, 88)
             .encode_image(&image)
             .map_err(|err| err.to_string())?;
-        "jpg"
-    };
+    }
     Ok(Encoded {
         bytes: out.into_inner(),
         extension,
@@ -173,21 +179,23 @@ mod tests {
 
     #[test]
     fn a_flat_frame_is_blank() {
-        assert!(is_blank(&png(&RgbImage::from_pixel(64, 64, WHITE))));
+        assert!(decode(&png(&RgbImage::from_pixel(64, 64, WHITE))).is_none());
         let mut busy = RgbImage::from_pixel(64, 64, WHITE);
         for x in 0..64 {
             for y in 20..30 {
                 busy.put_pixel(x, y, Rgb([0, 0, 0]));
             }
         }
-        assert!(!is_blank(&png(&busy)));
+        assert!(decode(&png(&busy)).is_some());
     }
 
     #[test]
     fn the_box_is_drawn_at_the_scaled_position() {
         let frame = png(&RgbImage::from_pixel(200, 100, WHITE));
+        let image = image::load_from_memory(&frame).unwrap();
         let encoded = annotate(
-            &frame,
+            frame,
+            image,
             Highlight::Click,
             Some(Point { x: 50.0, y: 25.0 }),
             Some(Rect {
@@ -197,10 +205,7 @@ mod tests {
                 height: 10.0,
             }),
             // The frame is half the viewport's size.
-            Some(Size {
-                width: 400.0,
-                height: 200.0,
-            }),
+            400.0,
         )
         .unwrap();
         assert_eq!(encoded.extension, "png");

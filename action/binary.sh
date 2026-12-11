@@ -18,7 +18,8 @@ hash=$(find Cargo.toml Cargo.lock crates -type f \( -name '*.rs' -o -name 'Cargo
   -not -path '*/tests/*' | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-16)
 dir="${RUNNER_TOOL_CACHE:-$HOME}/shipcased/$hash"
 {
-  echo "key=shipcased-${RUNNER_OS:-os}-${RUNNER_ARCH:-arch}-$hash"
+  # ImageOS (ubuntu24, ubuntu22, …): a build on a newer image needs its newer glibc.
+  echo "key=shipcased-${RUNNER_OS:-os}-${ImageOS:-image}-${RUNNER_ARCH:-arch}-$hash"
   echo "dir=$dir"
   echo "binary=$dir/bin/shipcased"
 } >>"$GITHUB_OUTPUT"

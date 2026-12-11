@@ -3,9 +3,13 @@
 //! The trace's title is one string, `invoices.spec.ts:3 › describe › name`, and a name can
 //! itself contain ` › `. The trace also embeds the test file (`src/<sha1 of its path>.ts`),
 //! so the title is read from that file with assertrust's parser (`assertrust-ir`): the test
-//! that starts on the title's line gives its `describe` names and name exactly.
+//! that starts on the title's line gives its `describe` names and name exactly. The source
+//! is used only when its names joined give the title's: a name written as a template
+//! literal (`` `pays ${plan}` ``) or built in a loop is kept as the run named it.
 
 use serde::Serialize;
+
+use crate::steps::capitalize;
 
 /// The test a trace recorded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -41,6 +45,14 @@ pub(crate) fn resolve(
 
     if let (Some(file), Some(line)) = (&file, line)
         && let Some(found) = from_source(file, line, stack_files, sources, &mut read)
+        && found
+            .suites
+            .iter()
+            .chain([&found.name])
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" › ")
+            == rest.join(" › ")
     {
         return found;
     }
@@ -85,6 +97,16 @@ fn from_source(
     })
 }
 
+/// `create an invoice` → `Create an invoice`, with its `describe` names in front.
+pub fn heading(test: Option<&TestTitle>, fallback: &str) -> String {
+    let Some(test) = test else {
+        return capitalize(fallback);
+    };
+    let mut parts: Vec<String> = test.suites.iter().map(|s| capitalize(s)).collect();
+    parts.push(capitalize(&test.name));
+    parts.join(" › ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,6 +126,22 @@ mod tests {
         assert_eq!(title.suites, ["Billing"]);
         assert_eq!(title.name, "pay › later");
         assert_eq!(title.from, "source");
+    }
+
+    #[test]
+    fn a_template_literal_name_keeps_the_title_the_run_gave() {
+        let path = "/repo/tests/a.spec.ts".to_owned();
+        let digest = sha1_smol::Sha1::from(path.as_bytes()).hexdigest();
+        let source =
+            "for (const plan of ['monthly']) {\n  test(`pays ${plan}`, async () => {});\n}\n";
+        let title = resolve(
+            "a.spec.ts:2 › pays monthly",
+            &[path],
+            &[format!("src/{digest}.ts")],
+            |_| Some(source.to_owned()),
+        );
+        assert_eq!(title.name, "pays monthly");
+        assert_eq!(title.from, "title");
     }
 
     #[test]

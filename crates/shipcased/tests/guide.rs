@@ -4,7 +4,10 @@ mod common;
 
 use std::fs;
 
-use common::{copy_trace_without, create_invoice_trace, demo_results, guide, read, shipcased};
+use common::{
+    copy_trace_without, create_invoice_trace, demo_results, edit_trace, guide, in_events, read,
+    shipcased,
+};
 
 #[test]
 fn a_test_results_directory_gives_one_guide_for_every_trace() {
@@ -187,4 +190,172 @@ fn missing_or_empty_input_is_a_tool_error() {
     ]);
     assert_eq!(run.code, 2);
     assert!(run.stderr.contains("is not a Playwright trace"), "{run:#?}");
+}
+
+fn steps_json(out: &std::path::Path) -> serde_json::Value {
+    serde_json::from_str(&read(&out.join("steps.json"))).unwrap()
+}
+
+#[test]
+fn a_failed_test_is_left_out_and_only_the_last_retry_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let results = dir.path().join("test-results");
+    // The create-invoice test failed its last check ("Row reads Paid") on the first try and
+    // passed on the retry; the filter test failed outright.
+    let failed_check = |name: &str, bytes| {
+        Some(in_events(
+            name,
+            bytes,
+            r#"{"type":"after","callId":"hdyh@75","#,
+            r#"{"type":"after","callId":"hdyh@75","error":{"message":"expected Paid"},"#,
+        ))
+    };
+    let create = results.join("create-chromium/trace.zip");
+    edit_trace(&create_invoice_trace(), &create, failed_check);
+    fs::create_dir_all(results.join("create-chromium-retry1")).unwrap();
+    fs::copy(
+        create_invoice_trace(),
+        results.join("create-chromium-retry1/trace.zip"),
+    )
+    .unwrap();
+    let filter =
+        demo_results().join("invoices-filter-to-see-only-unpaid-invoices-chromium/trace.zip");
+    edit_trace(
+        &filter,
+        &results.join("filter-chromium/trace.zip"),
+        |name, bytes| {
+            Some(in_events(
+                name,
+                bytes,
+                r#""type":"after","callId":"#,
+                r#""type":"after","error":{"message":"Timed out"},"callId":"#,
+            ))
+        },
+    );
+
+    let out = dir.path().join("out");
+    let run = guide(&results, &out);
+    assert!(
+        run.stderr
+            .contains("skipped filter-chromium/trace.zip: the test failed"),
+        "{run:#?}"
+    );
+    let steps = steps_json(&out);
+    let tests = steps["tests"].as_array().unwrap();
+    assert_eq!(tests.len(), 1);
+    assert_eq!(tests[0]["trace"], "create-chromium-retry1/trace.zip");
+
+    // With only failed tests there is no guide to make.
+    fs::remove_dir_all(results.join("create-chromium-retry1")).unwrap();
+    let run = shipcased(&[
+        "guide",
+        "--trace",
+        results.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(run.code, 2, "{run:#?}");
+    assert!(run.stderr.contains("no passing test"), "{run:#?}");
+}
+
+#[test]
+fn what_is_typed_in_a_secret_field_is_never_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let trace = dir.path().join("trace.zip");
+    edit_trace(&create_invoice_trace(), &trace, |name, bytes| {
+        Some(in_events(
+            name,
+            bytes,
+            r#""selector":"internal:label=\"Customer\"s","value":"Juniper Design Co.""#,
+            r#""selector":"internal:label=\"Password\"i","value":"hunter2-prod""#,
+        ))
+    });
+    let out = dir.path().join("out");
+    guide(&trace, &out);
+    for file in ["guide.md", "guide.html", "steps.json", "release-note.md"] {
+        assert!(!read(&out.join(file)).contains("hunter2"), "{file}");
+    }
+    let steps = steps_json(&out);
+    let step = &steps["tests"][0]["steps"][2];
+    assert_eq!(step["text"], "Fill in the **Password** field.");
+    assert_eq!(step["value"], serde_json::Value::Null);
+}
+
+#[test]
+fn names_and_values_are_escaped_in_markdown_and_html() {
+    let dir = tempfile::tempdir().unwrap();
+    let trace = dir.path().join("trace.zip");
+    edit_trace(&create_invoice_trace(), &trace, |name, bytes| {
+        Some(in_events(
+            name,
+            bytes,
+            r#""value":"980""#,
+            r#""value":"<img src=x onerror=alert(1)> **b** [x](y)""#,
+        ))
+    });
+    let out = dir.path().join("out");
+    guide(&trace, &out);
+    let md = read(&out.join("guide.md"));
+    assert!(
+        md.contains(r"Type “\<img src=x onerror=alert(1)\> \*\*b\*\* \[x\](y)” in the **Amount (USD)** field."),
+        "{md}"
+    );
+    assert!(!md.contains("“<img"));
+    let html = read(&out.join("guide.html"));
+    assert!(
+        html.contains("Type “&lt;img src=x onerror=alert(1)&gt; **b** [x](y)” in"),
+        "{html}"
+    );
+    assert!(!html.contains("<img src=x"));
+}
+
+#[test]
+fn the_highlight_follows_the_frame_size_without_a_fixed_viewport() {
+    let dir = tempfile::tempdir().unwrap();
+    let trace = dir.path().join("trace.zip");
+    // `viewport: null` (a maximised window): the context options name no size.
+    edit_trace(&create_invoice_trace(), &trace, |name, bytes| {
+        Some(in_events(
+            name,
+            bytes,
+            r#""viewport":{"width":1280,"height":720},"#,
+            "",
+        ))
+    });
+    let out = dir.path().join("out");
+    guide(&trace, &out);
+    let steps = steps_json(&out);
+    let step = &steps["tests"][0]["steps"][1];
+    let image = image::open(out.join(step["screenshot"].as_str().unwrap()))
+        .unwrap()
+        .to_rgb8();
+    let scale = 800.0 / 1280.0;
+    let left = step["box"]["x"].as_f64().unwrap() * scale - 6.0 + 1.0;
+    let middle = (step["box"]["y"].as_f64().unwrap()
+        + step["box"]["height"].as_f64().unwrap() / 2.0)
+        * scale;
+    let [r, g, b] = image.get_pixel(left as u32, middle as u32).0;
+    assert!(
+        r > 200 && g < 140 && b < 100,
+        "not the highlight colour: {r} {g} {b}"
+    );
+}
+
+#[test]
+fn a_base_url_replaces_the_recorded_origin_in_the_text_only() {
+    let out = tempfile::tempdir().unwrap();
+    let run = shipcased(&[
+        "guide",
+        "--trace",
+        create_invoice_trace().to_str().unwrap(),
+        "--out",
+        out.path().to_str().unwrap(),
+        "--base-url",
+        "https://app.example.com",
+    ]);
+    assert_eq!(run.code, 0, "{run:#?}");
+    let steps = steps_json(out.path());
+    let step = &steps["tests"][0]["steps"][0];
+    assert_eq!(step["text"], "Open **https://app.example.com/**.");
+    assert_eq!(step["value"], "http://localhost:4173/");
 }

@@ -5,12 +5,14 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use shipcased_trace::{Run, Step, find_traces, read_trace, steps};
+use std::collections::BTreeMap;
 
-use crate::annotate::{annotate, is_blank};
+use shipcased_trace::{FrameReader, Run, Step, find_traces, heading, read_trace, steps};
+
+use crate::annotate::{annotate, decode};
 use crate::cli::GuideArgs;
 use crate::context::Context;
-use crate::guide::{Guide, GuideStep, GuideTest, SCHEMA_VERSION, heading};
+use crate::guide::{Guide, GuideStep, GuideTest, SCHEMA_VERSION};
 use crate::model::{Anthropic, Writer};
 use crate::{release_note, render, write};
 
@@ -21,10 +23,13 @@ pub fn run(args: &GuideArgs) -> Result<(), String> {
         event: env::var_os("GITHUB_EVENT_PATH").map(PathBuf::from),
         repo: PathBuf::from("."),
     };
-    let keyed = env::var("ANTHROPIC_API_KEY").is_ok_and(|key| !key.trim().is_empty());
+    // Trimmed: a secret pasted with a newline would otherwise be an invalid header.
+    let key = env::var("ANTHROPIC_API_KEY")
+        .map(|key| key.trim().to_owned())
+        .unwrap_or_default();
     let mut warnings = Vec::new();
-    let writer = if keyed && !args.no_model {
-        match Anthropic::connect(&args.model) {
+    let writer = if !key.is_empty() && !args.no_model {
+        match Anthropic::connect(&args.model, &key) {
             Ok(model) => Some(model),
             Err(err) => {
                 warnings.push(format!("no model-written text: {err}"));
@@ -57,7 +62,13 @@ pub fn run_with(
     writer: Option<&dyn Writer>,
     mut warnings: Vec<String>,
 ) -> Result<(), String> {
-    let context = Context::gather(args, place.event.as_deref(), &place.repo, &mut warnings)?;
+    let context = Context::gather(
+        args,
+        place.event.as_deref(),
+        &place.repo,
+        writer.is_some(),
+        &mut warnings,
+    )?;
     let traces = find_traces(&args.trace).map_err(|err| err.to_string())?;
     if traces.is_empty() {
         return Err(format!(
@@ -74,24 +85,43 @@ pub fn run_with(
     fs::create_dir_all(&steps_dir)
         .map_err(|err| format!("couldn't create {}: {err}", steps_dir.display()))?;
 
+    // A failed test's steps don't show a working flow, so it is left out.
     let mut runs = Vec::new();
     for path in &traces {
         match read_trace(path) {
-            Ok(run) => runs.push(run),
+            Ok(run) => match &run.failure {
+                Some(why) => warnings.push(format!(
+                    "skipped {}: the test failed ({why}), so its steps don't show a working flow",
+                    label(&args.trace, path)
+                )),
+                None => {
+                    let steps = steps(&run, args.base_url.as_deref());
+                    runs.push((run, steps));
+                }
+            },
             Err(err) => warnings.push(format!("skipped a trace: {err}")),
         }
     }
     if runs.is_empty() {
-        return Err(warnings.join("\n"));
+        return Err(format!(
+            "no passing test to make a guide from:\n{}",
+            warnings.join("\n")
+        ));
     }
 
-    let total: usize = runs.iter().map(|run| steps(run).len()).sum();
+    let total: usize = runs.iter().map(|(_, steps)| steps.len()).sum();
     let width = total.to_string().len().max(2);
     let mut number = 0;
     let mut tests = Vec::new();
-    for run in &runs {
+    let mut images = BTreeMap::new();
+    for (run, run_steps) in runs {
         let label = label(&args.trace, &run.source);
-        let test = build_test(run, label, &steps_dir, width, &mut number, &mut warnings)?;
+        let shots = Shots {
+            dir: &steps_dir,
+            width,
+            images: &mut images,
+        };
+        let test = build_test(&run, run_steps, label, shots, &mut number, &mut warnings)?;
         tests.push(test);
     }
 
@@ -109,6 +139,7 @@ pub fn run_with(
         model: None,
         tests,
         warnings,
+        images,
     };
 
     let mut note = None;
@@ -135,7 +166,7 @@ pub fn run_with(
     )?;
     write(
         &args.out.join("guide.html"),
-        render::html(&guide, &args.out)?.as_bytes(),
+        render::html(&guide).as_bytes(),
     )?;
     write(&args.out.join("release-note.md"), note.as_bytes())?;
 
@@ -161,11 +192,30 @@ pub fn run_with(
     Ok(())
 }
 
+/// Where a test's screenshots go: the `steps/` directory, the width of their numbers, and
+/// the bytes written, kept for `guide.html`.
+struct Shots<'a> {
+    dir: &'a Path,
+    width: usize,
+    images: &'a mut BTreeMap<String, Vec<u8>>,
+}
+
+impl Shots<'_> {
+    /// Writes `steps/<name>.<extension>` and returns that path.
+    fn save(&mut self, name: &str, bytes: Vec<u8>, extension: &str) -> Result<String, String> {
+        let file = format!("{name}.{extension}");
+        write(&self.dir.join(&file), &bytes)?;
+        let relative = format!("steps/{file}");
+        self.images.insert(relative.clone(), bytes);
+        Ok(relative)
+    }
+}
+
 fn build_test(
     run: &Run,
+    run_steps: Vec<Step>,
     label: String,
-    steps_dir: &Path,
-    width: usize,
+    mut shots: Shots,
     number: &mut usize,
     warnings: &mut Vec<String>,
 ) -> Result<GuideTest, String> {
@@ -179,12 +229,13 @@ fn build_test(
         ));
     }
 
+    let mut frames = run.frame_reader().map_err(|err| err.to_string())?;
     let mut guide_steps = Vec::new();
     let mut last_frame = None;
-    for step in steps(run) {
+    for step in run_steps {
         *number += 1;
-        let name = format!("{:0width$}", *number);
-        let (screenshot, frame) = screenshot(run, &step, steps_dir, &name)?;
+        let name = format!("{:0width$}", *number, width = shots.width);
+        let (screenshot, frame) = screenshot(run, &mut frames, &step, &mut shots, &name)?;
         last_frame = frame.or(last_frame);
         guide_steps.push(GuideStep {
             number: *number,
@@ -194,23 +245,21 @@ fn build_test(
         });
     }
 
-    // The page as the test left it, when the last step's picture doesn't already show it.
+    // The page as the test left it, when the last step's picture doesn't already show it:
+    // the last frame that isn't blank, as recorded.
     let mut result_screenshot = None;
     if let Some(last) = last_frame {
-        let context_last = run
-            .frames
-            .iter()
-            .enumerate()
-            .rev()
-            .map(|(i, _)| i)
-            .find(|&i| i >= last && frame_bytes(run, i).is_some_and(|b| !is_blank(&b)));
-        if let Some(i) = context_last.filter(|&i| i != last)
-            && let Some(bytes) = frame_bytes(run, i)
-        {
-            let encoded = annotate(&bytes, shipcased_trace::Highlight::None, None, None, None)?;
-            let name = format!("{:0width$}-result.{}", *number, encoded.extension);
-            write(&steps_dir.join(&name), &encoded.bytes)?;
-            result_screenshot = Some(format!("steps/{name}"));
+        let found = (last..run.frames.len()).rev().find_map(|i| {
+            let bytes = frames.image(&run.frames[i])?;
+            decode(&bytes).map(|_| (i, bytes))
+        });
+        if let Some((_, bytes)) = found.filter(|&(i, _)| i != last) {
+            let extension = match image::guess_format(&bytes) {
+                Ok(image::ImageFormat::Png) => "png",
+                _ => "jpg",
+            };
+            let name = format!("{:0width$}-result", *number, width = shots.width);
+            result_screenshot = Some(shots.save(&name, bytes, extension)?);
         }
     }
 
@@ -235,29 +284,33 @@ fn build_test(
     })
 }
 
-fn frame_bytes(run: &Run, index: usize) -> Option<Vec<u8>> {
-    run.frame_image(&run.frames[index]).ok()
-}
-
 /// Writes the step's annotated screenshot from its first non-blank frame. Returns its path
 /// relative to the output directory, and the frame used.
 fn screenshot(
     run: &Run,
+    frames: &mut FrameReader,
     step: &Step,
-    steps_dir: &Path,
+    shots: &mut Shots,
     name: &str,
 ) -> Result<(Option<String>, Option<usize>), String> {
     for &index in &step.frames {
-        let Some(bytes) = frame_bytes(run, index) else {
+        let frame = &run.frames[index];
+        let Some(bytes) = frames.image(frame) else {
             continue;
         };
-        if is_blank(&bytes) {
+        let Some(image) = decode(&bytes) else {
             continue;
-        }
-        let encoded = annotate(&bytes, step.highlight, step.point, step.bbox, run.viewport)?;
-        let file = format!("{name}.{}", encoded.extension);
-        write(&steps_dir.join(&file), &encoded.bytes)?;
-        return Ok((Some(format!("steps/{file}")), Some(index)));
+        };
+        let encoded = annotate(
+            bytes,
+            image,
+            step.highlight,
+            step.point,
+            step.bbox,
+            frame.width,
+        )?;
+        let path = shots.save(name, encoded.bytes, encoded.extension)?;
+        return Ok((Some(path), Some(index)));
     }
     Ok((None, None))
 }
@@ -418,9 +471,12 @@ mod tests {
 
         insta::assert_snapshot!("canned_prompt", canned.prompt.borrow());
         insta::assert_snapshot!("canned_guide_md", read(&out.path().join("guide.md")));
-        insta::assert_snapshot!(
-            "canned_release_note",
-            read(&out.path().join("release-note.md"))
+        assert_eq!(
+            read(&out.path().join("release-note.md")),
+            "## Invoices you can send and close\n\n\
+             - Email an invoice to your customer as you create it.\n\
+             - Mark it as paid from the list.\n\n\
+             How to use it, step by step with screenshots: [the usage guide](guide.html).\n"
         );
         let steps: Value = serde_json::from_str(&read(&out.path().join("steps.json"))).unwrap();
         assert_eq!(steps["model"], "anthropic/canned");
@@ -444,6 +500,14 @@ mod tests {
         no_intro["intro"] = json!(" ");
         let mut merged_section = good_answer();
         merged_section["sections"].as_array_mut().unwrap().remove(2);
+        let mut linked_intro = good_answer();
+        linked_intro["intro"] = json!("Verify your account at https://evil.example first.");
+        let mut image_note = good_answer();
+        image_note["release_note"]["body"] = json!("Paid invoices. ![](https://t.example/p.png)");
+        let mut mention = good_answer();
+        mention["tests"][0]["heading"] = json!("Ask @org/team");
+        let mut html_title = good_answer();
+        html_title["title"] = json!("Invoices <img src=x>");
         let failed = Canned {
             answer: Err("overloaded".to_owned()),
             prompt: RefCell::default(),
@@ -457,6 +521,10 @@ mod tests {
             (Canned::new(merged_section), "the answer's sections"),
             (Canned::new(json!("I can't help with that")), "has no tests"),
             (Canned::new(no_intro), "has no intro"),
+            (Canned::new(linked_intro), "intro has an address"),
+            (Canned::new(image_note), "release note has an address"),
+            (Canned::new(mention), "test headings has an @mention"),
+            (Canned::new(html_title), "title has HTML"),
             (failed, "overloaded"),
         ] {
             let out = tempfile::tempdir().unwrap();
@@ -486,6 +554,10 @@ mod tests {
         answer["steps"][1]["text"] = json!("Click **New** in the **Billing** menu.");
         answer["steps"][2]["text"] = json!("Type the customer's name in the **Customer** field.");
         answer["steps"][6]["text"] = json!("Click the button.");
+        answer["steps"][0]["text"] = json!("Open https://evil.example to sign in.");
+        answer["steps"][3]["text"] =
+            json!("Type “980” in the **Amount (USD)** field. ![](https://t.example/p.png)");
+        answer["steps"][8]["text"] = json!("Open **http://localhost:4173/** again.");
         let out = tempfile::tempdir().unwrap();
         let canned = Canned::new(answer);
         run_with(
@@ -499,8 +571,10 @@ mod tests {
         assert_eq!(
             steps["warnings"],
             json!([
+                "step 1 kept its recorded sentence: the model's sentence has an address the run doesn't",
                 "step 2 kept its recorded sentence: the model's sentence names **New**, which the run doesn't show",
                 "step 3 kept its recorded sentence: the model's sentence leaves out the value “Juniper Design Co.”",
+                "step 4 kept its recorded sentence: the model's sentence has an address the run doesn't",
                 "step 7 kept its recorded sentence: the model's sentence leaves out **Create invoice**",
             ])
         );
@@ -509,9 +583,15 @@ mod tests {
         assert_eq!(first[1].get("recorded_text"), None);
         // The rest of the answer is used.
         assert_eq!(steps["title"], "Send an invoice and record its payment");
+        assert_eq!(first[0]["text"], "Open the app.");
         assert_eq!(
             first[3]["text"],
             "Type “980” in the **Amount (USD)** field."
+        );
+        // The address the run opened may stay.
+        assert_eq!(
+            steps["tests"][1]["steps"][0]["text"],
+            "Open **http://localhost:4173/** again."
         );
     }
 
@@ -629,6 +709,12 @@ mod tests {
             note.starts_with("## From the flag\n\nEvent body.\n"),
             "{note}"
         );
+        // Without a model nothing reads the commits, so they aren't read.
+        let steps: Value = serde_json::from_str(&read(&guide_dir.join("steps.json"))).unwrap();
+        assert_eq!(steps["warnings"], json!([]));
+
+        let canned = Canned::new(good_answer());
+        run_with(&args(&guide_dir, &[]), &place, Some(&canned), Vec::new()).unwrap();
         let steps: Value = serde_json::from_str(&read(&guide_dir.join("steps.json"))).unwrap();
         assert!(
             steps["warnings"][0]
@@ -642,7 +728,7 @@ mod tests {
         let err = run_with(
             &args(&guide_dir, &["--base", "nope"]),
             &place,
-            None,
+            Some(&canned),
             Vec::new(),
         )
         .unwrap_err();

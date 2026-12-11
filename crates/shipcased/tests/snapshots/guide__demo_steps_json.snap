@@ -27,7 +27,7 @@ expression: "read(&out.path().join(\"steps.json\"))"
           "group": [
             "Open the invoices page"
           ],
-          "text": "Open **http://localhost:4173/**.",
+          "text": "Open the app.",
           "locator": null,
           "selector": null,
           "value": "http://localhost:4173/",
@@ -252,7 +252,7 @@ expression: "read(&out.path().join(\"steps.json\"))"
           "group": [
             "Open the invoices page"
           ],
-          "text": "Open **http://localhost:4173/**.",
+          "text": "Open the app.",
           "locator": null,
           "selector": null,
           "value": "http://localhost:4173/",

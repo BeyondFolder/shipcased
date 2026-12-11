@@ -52,7 +52,7 @@ Events in a context file (`N-trace.trace`):
 Events in `test.trace`: `before`/`after` with `callId`, `parentId`, `method` (`hook`, `fixture`, `pw:api`, `expect`, `test.step`), `title` (`Open the invoices page` for a step, `Click`, `Fill "980"`, `Expect "toBeVisible"`), `params.locator` as written in the test (`getByRole('button', { name: '+ New invoice' })`) and `params.expected`. **A library call and its runner call share the same `callId`**, so walking `parentId` up from a call gives its `test.step` titles.
 
 Screencast frames:
-- `width`/`height` in the event are the viewport (1280×720); **the JPEGs are 800×450**. Playwright scales frames down. Points and boxes are scaled by image width ÷ viewport width.
+- `width`/`height` in the event are the viewport when the frame was recorded (1280×720); **the JPEGs are 800×450**. Playwright scales frames down. Points and boxes are scaled by image width ÷ the frame's `width`, so a context with no fixed viewport (`viewport: null`) or a `setViewportSize` still lines up.
 - A frame is recorded only when the page changes: one run of the demo's create-invoice test (8 user actions, no `slowMo`) has 10 frames. The first one is a blank page.
 - **Frames lag by about one frame.** In the filter test, a frame recorded 0.5 ms after `fill('orbit')` ended still showed the empty field; the next one, 16 ms later (already inside the following `press`), showed the value.
 - **A fast test can end before the screencast catches up.** In one run without `slowMo`, no frame arrived after the last click (the context closed first), and none after the last `fill`, so those steps could only show the page from before. The DOM snapshots do have the state, but rendering them needs a browser; not done. The demo app sets `launchOptions: { slowMo: 100 }`, and its fixtures are recorded with it.
@@ -61,7 +61,11 @@ Older versions (not verified here): frames referenced by `sha1` under `resources
 
 ## Picking the steps
 
-User steps are calls with these methods: `goto`, `goBack`, `click`, `dblclick`, `tap`, `hover`, `fill`, `type` / `pressSequentially`, `press` / `keyboardPress`, `selectOption`, `check`, `uncheck`, `setChecked`, `setInputFiles`. Everything else (fixtures, `newPage`, `waitFor…`, `evaluate`) is skipped. Each passing `expect` becomes a "You should see" line on the step before it.
+User steps are calls with these methods: `goto`, `goBack`, `click`, `dblclick`, `tap`, `hover`, `fill`, `type` / `pressSequentially`, `press` / `keyboardPress`, `selectOption`, `check`, `uncheck`, `setChecked`, `setInputFiles`. Everything else (fixtures, `newPage`, `waitFor…`, `evaluate`) is skipped. A passing `expect` with a selector and one of the expressions `to.be.visible`, `to.be.hidden`, `to.have.text`, `to.contain.text`, `to.have.count`, `to.have.value`, `to.be.checked`, `to.be.enabled`, `to.be.disabled` becomes a "You should see" line on the step before it; other checks are left out.
+
+**Failed tests and retries.** A test is failed when a library call in it (an `expect` included) has an `error` on its `after`, or its `test.trace` has a call with an `error` or an `error` event. A failed test is left out with a warning (`steps.json` `warnings`), so a broken flow never reads as working; when every test failed, there is no guide (exit 2). Playwright writes a retry to `<test folder>-retryN/`; of each test folder only the highest attempt is read.
+
+**Secrets.** What is typed (`fill`, `type`) into a field whose selector or locator, split into words, mentions a password, passcode, passphrase, secret, token, API key, card number, credit card, security code, one-time code, private key, or the words OTP, PIN, CVV, CVC, SSN, IBAN, MFA, 2FA (`type=password` included) is left out: `value` is `null`, the sentence reads "Fill in the **Password** field.", and an `expect` of that field's text or value gives no line. A value typed into another field is kept everywhere, the model's prompt included (README: "What the guide shows of your test data").
 
 **Which frame shows a step.** Frames are placed by their position in the event file, which is the order things happened:
 - A click (`click`, `dblclick`, `tap`) is shown **before** it lands: the last frame recorded before its `input` event, so the target is still on screen.
@@ -75,11 +79,13 @@ User steps are calls with these methods: `goto`, `goBack`, `click`, `dblclick`, 
 
 ## The sentences
 
-Built from the internal selector, without a model:
+Built from the internal selector, without a model. Names and values are escaped for Markdown (`\*`, `\<`, `\[`, …) so they show as typed in `guide.md`, and `guide.html` reads those escapes back; a CSS selector is shown as code. Titles, the intro and headings are plain text, escaped when rendered.
 - `internal:role=button[name="Save"i]` → "the **Save** button"; roles map to plain nouns (`textbox` → field, `combobox` → dropdown, `status` → status message).
 - `internal:label="Customer"` → "the **Customer** field" for a fill, "checkbox" for a check, "dropdown" for a select.
 - Placeholder, alt text, title, test id, text and CSS selectors each get a fallback. Only the last part of a chain (`a >> b`) is described.
 - Regex names lose their escapes and anchors: `/Juniper Design Co\./` → "Juniper Design Co.".
+- An address opened: with `--base-url`, its origin replaces the recorded one ("Open **https://app.example.com/invoices**."). Without, a local one (`localhost`, `127.0.0.1`, `[::1]`, `0.0.0.0`) is left out: "Open the app." for `/`, "Open the **/invoices** page." otherwise. `value` keeps the recorded address.
+- Clearing a field (`fill('')`) reads "Clear the **Customer** field.".
 
 ## Output
 
@@ -90,7 +96,7 @@ Built from the internal selector, without a model:
 - `steps.json`: the data the other two are rendered from.
 - `release-note.md`: see "The release note" below.
 
-`steps/` is cleared on each run. With no key, the output is the same as before steps 3 and 4, plus `release-note.md`. Exit code 0 on success, 2 on a tool error (no trace, unreadable zip, unwritable output). A trace that can't be read in a directory of several is skipped with a warning.
+`steps/` is cleared on each run. A step without a highlight and the "Result" image are the recorded frame as is; a highlighted step is re-encoded (JPEG quality 88). With no key, the output is the same as before steps 3 and 4, plus `release-note.md`. Exit code 0 on success, 2 on a tool error (no trace, unreadable zip, unwritable output). A trace that can't be read in a directory of several is skipped with a warning.
 
 ### steps.json (`schema_version: 1`)
 
@@ -123,7 +129,7 @@ Built from the internal selector, without a model:
       "box": { "x": 1106.3, "y": 28, "width": 137.7, "height": 36.3 },
       "highlight": "click",              // none, box, click
       "expectations": ["The dialog is shown."],
-      "error": null                      // the error message when the step failed
+      "error": null                      // always null: failed tests are left out
     }]
   }],
   "warnings": []
@@ -140,6 +146,7 @@ The answer is text keyed by number: `tests[{test, heading}]`, `sections[{first_s
 - The test numbers, section first steps and step numbers must be exactly the recorded ones, in order, and every text non-empty. Otherwise the whole answer is dropped: the guide and the release note stay plain, with a warning.
 - Each step sentence must be one line of at most 400 characters; every `**name**` in it must be in the recorded sentence, its "you should see" lines or its value; every `**name**` of the recorded sentence must still be in it (except a navigation, whose address may become "Open the app"); and a fill, type or select must keep the value. A sentence that fails keeps the recorded one (`recorded_text` is then absent), with a warning.
 - The "you should see" lines are never rewritten.
+- Plain prose only: a title, intro, test or section heading or release note holding `://`, `www.`, `mailto:`, `](`, `![`, `<` or an @mention throws the whole answer away; a step sentence holding one outside the names and value it recorded keeps its recorded sentence. So injected text in the pull request or commits can't put a link, an image or a ping into the guide or the comment.
 
 A failed request (no network, bad key, timeout of 180 s, a refusal) is a warning, never a failed run. `--title` wins over the model's title.
 
@@ -148,7 +155,7 @@ The model is behind the `Writer` trait (`model.rs`); unit tests in `guide_comman
 ## Context
 
 - Pull request: `--pr-title`, `--pr-body` / `--pr-body-file`; else `pull_request.title` / `.body` from `$GITHUB_EVENT_PATH`.
-- Commits: `--base` (and `--head`, default `HEAD`) → assertrust-git on `BASE...HEAD`: the commits HEAD adds since the merge-base (merges skipped), and the files changed since the merge-base. Without `--base`, the event's `pull_request.base.sha` / `.head.sha`. A bad `--base` is an error; an event range git can't read (a shallow checkout) is a warning.
+- Commits, read only when a model is asked (nothing else uses them): `--base` (and `--head`, default `HEAD`) → assertrust-git on `BASE...HEAD`: the commits HEAD adds since the merge-base (merges skipped), and the files changed since the merge-base. Without `--base`, the event's `pull_request.base.sha` / `.head.sha`. A bad `--base` is an error; an event range git can't read (a shallow checkout) is a warning.
 
 ## The release note
 
@@ -159,15 +166,15 @@ The model is behind the `Writer` trait (`model.rs`); unit tests in `guide_comman
 ## The GitHub Action
 
 `action.yml` (composite) with three scripts in `action/`:
-1. `binary.sh`: the `path` input, or a build from the action's own source: `cargo install --locked --path crates/shipcased`, cached with `actions/cache` under a hash of the action's Cargo files and `.rs` sources. No release binaries exist yet (the repo is private); once they do, this becomes a download like assertrust's `action/run.sh`.
-2. `run.sh`: `shipcased guide --trace … --out … --guide-link <run URL>`, the key from the `anthropic-api-key` input; the release note goes to the job summary.
-3. Two uploads (`actions/upload-artifact@v7`): the folder, and `guide.html` alone with `archive: false` so it opens in a browser.
-4. `comment.sh`, on pull requests when `comment` is true: one comment starting with `<!-- shipcased -->`, found again among the bot's comments and edited on later pushes (the same approach as assertrust's action). Its footer links both artifacts and, when `steps.json` has no `model`, says the text was written without one. Failing to comment (a fork's read-only token) is a notice, not a failure.
+1. `binary.sh`: the `path` input, or a build from the action's own source: `cargo install --locked --path crates/shipcased`, cached with `actions/cache` under the runner's OS, image (`ImageOS`, as a build needs its image's glibc), architecture and a hash of the action's Cargo files and `.rs` sources. No release binaries exist yet (the repo is private); once they do, this becomes a download like assertrust's `action/run.sh`.
+2. `run.sh`: `shipcased guide --trace … --out … --guide-link <run URL>` (and `--base-url` from the `base-url` input), the key from the `anthropic-api-key` input (shipcased trims it, so a secret pasted with a newline works); the release note goes to the job summary.
+3. Two uploads (`actions/upload-artifact@v7`): the folder as `<artifact-name>`, and a copy of `guide.html` named `<artifact-name>.html` with `archive: false` so it opens in a browser (an unzipped artifact is named after its file, so a matrix needs distinct names).
+4. `comment.sh`, on pull requests when `comment` is true: one comment starting with `<!-- shipcased:<artifact-name> -->`, found again by that marker and edited on later pushes, so each job of a matrix keeps its own. Every `@` in the note gets a zero-width space after it, so a name quoted from the pull request doesn't notify anyone. Its footer links both artifacts and, when `steps.json` has no `model`, says the text was written without one. Failing to comment (a fork's read-only token) is a notice, not a failure.
 
 ## Screenshot size
 
-Playwright's screencast for the trace is scaled to fit 800×800 (`Screencast._startScreencast` in playwright-core 1.66), unless the page's first screencast client asks for a size. A video client does: with `video: { mode: 'on', size: <viewport> }` the trace's frames are full size (verified: 1280×720 frames for a 1280×720 viewport). The annotation scales by image width ÷ viewport width, so both work. The demo app records that way now; the test fixtures are still the 800×450 ones.
+Playwright's screencast for the trace is scaled to fit 800×800 (`Screencast._startScreencast` in playwright-core 1.66), unless the page's first screencast client asks for a size. A video client does: with `video: { mode: 'on', size: <viewport> }` the trace's frames are full size (verified: 1280×720 frames for a 1280×720 viewport). The annotation scales by image width ÷ the frame's recorded width, so both work. The demo app records that way now; the test fixtures are still the 800×450 ones.
 
 ## Tests
 
-`crates/shipcased/tests/guide.rs` runs the binary on real traces in `tests/fixtures/demo-results/` (about 400 KB, recorded from the demo app in a neutral temp folder so no machine paths leak) and snapshots `steps.json` and `guide.md` with insta. Traces without screenshots or without `test.trace` are made by copying a fixture without those entries. Unit tests cover selector descriptions, URL joining, title resolution and drawing. `guide_command.rs`'s tests run the whole command on the fixtures with a canned model: the prompt, the rewritten `guide.md` and `release-note.md` (insta), answers that change the steps (thrown away), step sentences that name things not in the run (kept recorded), and the commits and pull request read from an event file and a temp git repo. `tests/release_note.rs` covers the plain release note and a key with an unreachable model (`ANTHROPIC_BASE_URL` on a closed local port). The test harness clears `ANTHROPIC_API_KEY`, `GITHUB_EVENT_PATH` and the like, so a developer's key or CI's event never reaches a test.
+`crates/shipcased/tests/guide.rs` runs the binary on real traces in `tests/fixtures/demo-results/` (about 400 KB, recorded from the demo app in a neutral temp folder so no machine paths leak) and snapshots `steps.json` and `guide.md` with insta. Traces without screenshots or without `test.trace`, and traces with a failed check, a retry, a secret field, markup in a value or no fixed viewport, are made by copying a fixture with an entry dropped or edited (`tests/common`). Unit tests cover selector descriptions, URL joining, title resolution and drawing. `guide_command.rs`'s tests run the whole command on the fixtures with a canned model: the prompt, the rewritten `guide.md` and `release-note.md` (insta), answers that change the steps (thrown away), step sentences that name things not in the run (kept recorded), and the commits and pull request read from an event file and a temp git repo. `tests/release_note.rs` covers the plain release note and a key with an unreachable model (`ANTHROPIC_BASE_URL` on a closed local port). The test harness clears `ANTHROPIC_API_KEY`, `GITHUB_EVENT_PATH` and the like, so a developer's key or CI's event never reaches a test.

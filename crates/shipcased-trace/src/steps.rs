@@ -27,22 +27,22 @@ pub enum ActionKind {
 
 impl ActionKind {
     fn of(action: &Action) -> Option<Self> {
-        let kind = match (action.class.as_str(), action.method.as_str()) {
-            (_, "goto") => Self::Navigate,
-            (_, "goBack") => Self::GoBack,
-            (_, "click" | "mouseClick") => Self::Click,
-            (_, "dblclick") => Self::DoubleClick,
-            (_, "tap") => Self::Tap,
-            (_, "hover") => Self::Hover,
-            (_, "fill") => Self::Fill,
-            (_, "type" | "pressSequentially" | "keyboardType" | "keyboardInsertText") => Self::Type,
-            (_, "press" | "keyboardPress") => Self::Press,
-            (_, "selectOption") => Self::Select,
-            (_, "check") => Self::Check,
-            (_, "uncheck") => Self::Uncheck,
-            (_, "setChecked") if action.params["checked"] == false => Self::Uncheck,
-            (_, "setChecked") => Self::Check,
-            (_, "setInputFiles") => Self::Upload,
+        let kind = match action.method.as_str() {
+            "goto" => Self::Navigate,
+            "goBack" => Self::GoBack,
+            "click" | "mouseClick" => Self::Click,
+            "dblclick" => Self::DoubleClick,
+            "tap" => Self::Tap,
+            "hover" => Self::Hover,
+            "fill" => Self::Fill,
+            "type" | "pressSequentially" | "keyboardType" | "keyboardInsertText" => Self::Type,
+            "press" | "keyboardPress" => Self::Press,
+            "selectOption" => Self::Select,
+            "check" => Self::Check,
+            "uncheck" => Self::Uncheck,
+            "setChecked" if action.params["checked"] == false => Self::Uncheck,
+            "setChecked" => Self::Check,
+            "setInputFiles" => Self::Upload,
             _ => return None,
         };
         Some(kind)
@@ -105,7 +105,8 @@ pub struct Step {
     pub locator: Option<String>,
     /// Playwright's internal selector, e.g. `internal:role=button[name="Save"i]`.
     pub selector: Option<String>,
-    /// What was typed, chosen, pressed or uploaded.
+    /// What was typed, chosen, pressed or uploaded. `None` for text typed into a field
+    /// that looks secret (a password, token, card number, …): it is never written out.
     pub value: Option<String>,
     /// Milliseconds since the run's first call.
     pub start_ms: f64,
@@ -126,8 +127,9 @@ pub struct Step {
     pub frames: Vec<usize>,
 }
 
-/// The user's steps in a run, in order.
-pub fn steps(run: &Run) -> Vec<Step> {
+/// The user's steps in a run, in order. `base_url` replaces the origin of the addresses
+/// opened in the sentences (`steps.json`'s `value` keeps the recorded one).
+pub fn steps(run: &Run, base_url: Option<&str>) -> Vec<Step> {
     let origin = run.actions.first().map_or(0.0, |action| action.start);
     let user: Vec<(usize, ActionKind)> = run
         .actions
@@ -144,7 +146,7 @@ pub fn steps(run: &Run) -> Vec<Step> {
             .filter(|&&(_, kind)| kind.changes_page())
             .map(|&(j, _)| &run.actions[j])
             .find(|next| next.context == action.context);
-        steps.push(step(run, action, kind, origin, next_change));
+        steps.push(step(run, action, kind, origin, next_change, base_url));
     }
 
     // Each `expect` belongs to the step before it (or the first step, if it comes first).
@@ -187,19 +189,24 @@ fn step(
     kind: ActionKind,
     origin: f64,
     next_change: Option<&Action>,
+    base_url: Option<&str>,
 ) -> Step {
     let selector = action.params["selector"].as_str().map(str::to_owned);
     let target = selector.as_deref().map(Target::parse);
-    let value = value(run, action, kind);
+    let value = value(run, action, kind)
+        .filter(|_| !matches!(kind, ActionKind::Fill | ActionKind::Type) || !looks_secret(action));
     let noun = target
         .as_ref()
         .map(|target| target.describe(kind.field_noun()));
-    let text = sentence(
-        kind,
-        noun.as_deref(),
-        value.as_deref(),
-        action.point.is_some(),
-    );
+    let text = match (kind, &value) {
+        (ActionKind::Navigate, Some(url)) => open_sentence(url, base_url),
+        _ => sentence(
+            kind,
+            noun.as_deref(),
+            value.as_deref().map(escape_markdown).as_deref(),
+            action.point.is_some(),
+        ),
+    };
 
     let in_context = |frame: &crate::Frame| frame.context == action.context;
     // The page as the user acts: the last frame recorded before the input.
@@ -326,6 +333,104 @@ fn value(run: &Run, action: &Action, kind: ActionKind) -> Option<String> {
     }
 }
 
+/// Whether a call's target looks like it takes a secret: its selector or locator mentions a
+/// password, token, API key, one-time code, PIN, card number or the like (`type=password`
+/// included). What is typed there is left out of every output and the model's prompt.
+fn looks_secret(action: &Action) -> bool {
+    let mut text = action.params["selector"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if let Some(locator) = action
+        .runner_params
+        .as_ref()
+        .and_then(|params| params["locator"].as_str())
+    {
+        text.push(' ');
+        text.push_str(locator);
+    }
+    // Words, split at punctuation and camelCase: `apiKey` → `api`, `key`.
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut previous_lower = false;
+    for c in text.chars() {
+        if (!c.is_alphanumeric() || (c.is_uppercase() && previous_lower)) && !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+        previous_lower = c.is_lowercase();
+        if c.is_alphanumeric() {
+            word.extend(c.to_lowercase());
+        }
+    }
+    words.push(word);
+    let joined = words.concat();
+    const IN_WORDS: [&str; 8] = ["otp", "pin", "cvv", "cvc", "ssn", "iban", "mfa", "2fa"];
+    const IN_TEXT: [&str; 12] = [
+        "password",
+        "passwd",
+        "passcode",
+        "passphrase",
+        "secret",
+        "token",
+        "apikey",
+        "cardnumber",
+        "creditcard",
+        "securitycode",
+        "onetimecode",
+        "privatekey",
+    ];
+    words.iter().any(|word| IN_WORDS.contains(&word.as_str()))
+        || IN_TEXT.iter().any(|needle| joined.contains(needle))
+}
+
+/// Escapes the characters Markdown or HTML would read as markup, so a recorded name or
+/// value shows as typed: `a*b <i>` → `a\*b \<i\>`.
+pub fn escape_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '&') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The sentence for opening `url`. With `base_url`, its origin replaces the recorded one.
+/// Without, a local address (`localhost`, `127.0.0.1`, `[::1]`) isn't shown: "Open the
+/// app." for `/`, "Open the **/invoices** page." otherwise.
+fn open_sentence(url: &str, base_url: Option<&str>) -> String {
+    let (host, path) = match url.split_once("://") {
+        Some((_, rest)) => {
+            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            (Some(&rest[..end]), &rest[end..])
+        }
+        None => (None, url),
+    };
+    if let Some(base) = base_url {
+        let path = if host.is_some() || path.starts_with('/') {
+            path.to_owned()
+        } else {
+            format!("/{path}")
+        };
+        let joined = format!("{}{path}", base.trim_end_matches('/'));
+        return format!("Open **{}**.", escape_markdown(&joined));
+    }
+    let local = host.is_some_and(|host| {
+        let host = host.rsplit('@').next().unwrap_or(host);
+        let name = match host.strip_prefix('[') {
+            Some(rest) => rest.split(']').next().unwrap_or(rest),
+            None => host.split(':').next().unwrap_or(host),
+        };
+        matches!(name, "localhost" | "127.0.0.1" | "::1" | "0.0.0.0")
+    });
+    match (local, path) {
+        (true, "" | "/") => "Open the app.".to_owned(),
+        (true, path) => format!("Open the **{}** page.", escape_markdown(path)),
+        (false, _) => format!("Open **{}**.", escape_markdown(url)),
+    }
+}
+
 /// `/settings` with base `http://localhost:3000/app` → `http://localhost:3000/settings`.
 fn absolute_url(base: Option<&str>, url: &str) -> String {
     let Some(base) = base else {
@@ -351,14 +456,21 @@ fn sentence(kind: ActionKind, noun: Option<&str>, value: Option<&str>, has_point
     } else {
         "the page"
     });
+    let typed = value;
     let value = value.unwrap_or_default();
     match kind {
-        ActionKind::Navigate => format!("Open **{value}**."),
+        ActionKind::Navigate => "Open the app.".to_owned(),
         ActionKind::GoBack => "Go back to the previous page.".to_owned(),
         ActionKind::Click => format!("Click {target}."),
         ActionKind::DoubleClick => format!("Double-click {target}."),
         ActionKind::Tap => format!("Tap {target}."),
         ActionKind::Hover => format!("Point at {target}."),
+        // Left out: a secret.
+        ActionKind::Fill | ActionKind::Type if typed.is_none() => format!("Fill in {target}."),
+        ActionKind::Fill if value.is_empty() => match noun {
+            Some(target) => format!("Clear {target}."),
+            None => "Clear the field.".to_owned(),
+        },
         ActionKind::Fill | ActionKind::Type if noun.is_some() => {
             format!("Type “{value}” in {target}.")
         }
@@ -378,6 +490,7 @@ fn sentence(kind: ActionKind, noun: Option<&str>, value: Option<&str>, has_point
 fn expectation(action: &Action) -> Option<String> {
     let params = &action.params;
     let selector = params["selector"].as_str()?;
+    let secret = looks_secret(action);
     let target = Target::parse(selector).describe(None);
     let target = capitalize(&target);
     let negated = params["isNot"] == true;
@@ -390,7 +503,10 @@ fn expectation(action: &Action) -> Option<String> {
                 .as_ref()
                 .and_then(|params| params["expected"].as_str())
                 .map(str::to_owned)
-        });
+        })
+        // A secret field's value isn't repeated; the check then has no line.
+        .filter(|_| !secret)
+        .map(|text| escape_markdown(&text));
     let substring = params["expectedText"][0]["matchSubstring"] == true;
     let not = if negated { " not" } else { "" };
     let line = match params["expression"].as_str()? {
@@ -433,7 +549,7 @@ fn expectation(action: &Action) -> Option<String> {
     Some(line)
 }
 
-fn capitalize(text: &str) -> String {
+pub(crate) fn capitalize(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -460,5 +576,78 @@ mod tests {
             "http://localhost:3000/app/settings"
         );
         assert_eq!(absolute_url(None, "/x"), "/x");
+    }
+
+    fn fill(selector: &str, locator: Option<&str>) -> Action {
+        Action {
+            call_id: "1".to_owned(),
+            method: "fill".to_owned(),
+            params: serde_json::json!({ "selector": selector, "value": "hunter2" }),
+            start: 0.0,
+            end: None,
+            point: None,
+            bbox: None,
+            error: None,
+            group: Vec::new(),
+            runner_params: locator.map(|locator| serde_json::json!({ "locator": locator })),
+            context: 0,
+            input_pos: 0,
+            has_input: false,
+        }
+    }
+
+    #[test]
+    fn fields_that_look_secret_are_found() {
+        for (selector, locator) in [
+            ("internal:label=\"Password\"i", None),
+            ("input[type=password]", None),
+            ("#apiKey", None),
+            ("internal:testid=[data-testid=\"card-number\"s]", None),
+            ("internal:label=\"PIN\"i", None),
+            ("#field", Some("page.locator('#otp-code')")),
+            ("internal:attr=[placeholder=\"Access token\"i]", None),
+        ] {
+            assert!(looks_secret(&fill(selector, locator)), "{selector}");
+        }
+        for selector in [
+            "internal:label=\"Customer\"s",
+            "internal:label=\"Shipping address\"i",
+            "internal:role=spinbutton[name=\"Amount\"i]",
+            "internal:label=\"Passenger name\"i",
+        ] {
+            assert!(!looks_secret(&fill(selector, None)), "{selector}");
+        }
+    }
+
+    #[test]
+    fn addresses_opened_hide_localhost_or_take_the_base_url() {
+        assert_eq!(
+            open_sentence("http://localhost:4173/", None),
+            "Open the app."
+        );
+        assert_eq!(
+            open_sentence("http://127.0.0.1:3000/invoices?tab=unpaid", None),
+            "Open the **/invoices?tab=unpaid** page."
+        );
+        assert_eq!(
+            open_sentence("http://[::1]:3000/settings", None),
+            "Open the **/settings** page."
+        );
+        assert_eq!(
+            open_sentence("https://example.com/a_b", None),
+            "Open **https://example.com/a\\_b**."
+        );
+        assert_eq!(
+            open_sentence(
+                "http://localhost:4173/invoices",
+                Some("https://app.example.com/")
+            ),
+            "Open **https://app.example.com/invoices**."
+        );
+    }
+
+    #[test]
+    fn markdown_is_escaped() {
+        assert_eq!(escape_markdown("a*b <i>[x]"), "a\\*b \\<i\\>\\[x\\]");
     }
 }

@@ -85,19 +85,38 @@ pub fn read(path: &Path) -> String {
 /// Copies the trace zip at `from` to `to`, leaving out the entries `drop` matches: a way to
 /// get a trace without screenshots or without the test runner's events.
 pub fn copy_trace_without(from: &Path, to: &Path, drop: impl Fn(&str) -> bool) {
+    edit_trace(from, to, |name, bytes| (!drop(name)).then_some(bytes));
+}
+
+/// Copies the trace zip at `from` to `to`, each entry through `edit` (`None` leaves it out).
+pub fn edit_trace(from: &Path, to: &Path, edit: impl Fn(&str, Vec<u8>) -> Option<Vec<u8>>) {
+    if let Some(dir) = to.parent() {
+        fs::create_dir_all(dir).expect("create the copy's folder");
+    }
     let mut source = zip::ZipArchive::new(File::open(from).expect("open fixture")).expect("zip");
     let mut target = zip::ZipWriter::new(File::create(to).expect("create trace copy"));
     let options = zip::write::SimpleFileOptions::default();
     for i in 0..source.len() {
         let mut entry = source.by_index(i).expect("zip entry");
         let name = entry.name().expect("utf-8 entry name").into_owned();
-        if drop(&name) {
-            continue;
-        }
         let mut bytes = Vec::new();
         entry.read_to_end(&mut bytes).expect("read zip entry");
+        let Some(bytes) = edit(&name, bytes) else {
+            continue;
+        };
         target.start_file(name, options).expect("start entry");
         target.write_all(&bytes).expect("write entry");
     }
     target.finish().expect("finish zip");
+}
+
+/// Replaces `from` with `to` in an entry of the library's events (`1-trace.trace`), and
+/// checks it was there.
+pub fn in_events(name: &str, bytes: Vec<u8>, from: &str, to: &str) -> Vec<u8> {
+    if name != "1-trace.trace" {
+        return bytes;
+    }
+    let text = String::from_utf8(bytes).expect("utf-8 events");
+    assert!(text.contains(from), "{from} isn't in the events");
+    text.replace(from, to).into_bytes()
 }

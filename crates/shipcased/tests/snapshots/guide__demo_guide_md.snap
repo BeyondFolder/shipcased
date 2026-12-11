@@ -10,9 +10,9 @@ expression: "read(&out.path().join(\"guide.md\"))"
 
 ### Open the invoices page
 
-**Step 1.** Open **http://localhost:4173/**.
+**Step 1.** Open the app.
 
-![Step 1: Open http://localhost:4173/.](steps/01.jpg)
+![Step 1: Open the app.](steps/01.jpg)
 
 You should see:
 
@@ -75,9 +75,9 @@ You should see:
 
 ### Open the invoices page
 
-**Step 9.** Open **http://localhost:4173/**.
+**Step 9.** Open the app.
 
-![Step 9: Open http://localhost:4173/.](steps/09.jpg)
+![Step 9: Open the app.](steps/09.jpg)
 
 ### Show only unpaid invoices
 
