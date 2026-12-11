@@ -1,0 +1,59 @@
+---
+source: crates/shipcased/src/guide_command.rs
+assertion_line: 419
+expression: canned.prompt.borrow()
+---
+# Pull request: Invoices: send and mark as paid
+
+Customers can email an invoice and mark it as paid.
+
+# The recorded guide: Usage guide
+
+## Test 1: Create an invoice and mark it as paid
+
+### Section starting at step 1: Open the invoices page
+
+Step 1: Open **http://localhost:4173/**.
+  You should see: The **Invoices** heading is shown.
+
+### Section starting at step 2: Start a new invoice
+
+Step 2: Click the **+ New invoice** button.
+  You should see: The dialog is shown.
+
+### Section starting at step 3: Fill in the customer and the amount
+
+Step 3: Type “Juniper Design Co.” in the **Customer** field.
+Step 4: Type “980” in the **Amount (USD)** field.
+Step 5: Choose **30 days** in the **Due in** dropdown.
+Step 6: Tick the **Email it to the customer now** checkbox.
+
+### Section starting at step 7: Create the invoice
+
+Step 7: Click the **Create invoice** button.
+  You should see: The status message reads “INV-1044 created and emailed”.
+  You should see: The **Juniper Design Co.** row includes “Unpaid”.
+
+### Section starting at step 8: Mark it as paid
+
+Step 8: Click the **Mark INV-1044 as paid** button.
+  You should see: The **Juniper Design Co.** row includes “Paid”.
+
+## Test 2: Filter to see only unpaid invoices
+
+### Section starting at step 9: Open the invoices page
+
+Step 9: Open **http://localhost:4173/**.
+
+### Section starting at step 10: Show only unpaid invoices
+
+Step 10: Click the **Unpaid** tab.
+  You should see: There are 3 rows on screen.
+
+### Section starting at step 11: Search for a customer
+
+Step 11: Type “orbit” in the **Search customer** field.
+  You should see: The **Orbit Labs** row is shown.
+Step 12: Press **Enter** in the **Search customer** field.
+
+Answer with tests 1, 2; sections with first_step 1, 2, 3, 7, 8, 9, 10, 11; steps 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12.

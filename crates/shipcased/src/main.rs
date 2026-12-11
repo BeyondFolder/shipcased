@@ -5,9 +5,13 @@
 
 mod annotate;
 mod cli;
+mod context;
 mod guide;
 mod guide_command;
+mod model;
+mod release_note;
 mod render;
+mod write;
 
 use std::process::ExitCode;
 

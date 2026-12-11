@@ -1,0 +1,15 @@
+---
+source: crates/shipcased/tests/release_note.rs
+assertion_line: 36
+expression: "read(&out.join(\"release-note.md\"))"
+---
+## Mark invoices as paid
+
+Customers can now mark an invoice as paid from the list.
+
+What you can do:
+
+- Create an invoice and mark it as paid
+- Filter to see only unpaid invoices
+
+How to use it, step by step with screenshots: [the usage guide](https://example.com/run/1).

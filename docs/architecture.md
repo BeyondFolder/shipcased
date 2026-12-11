@@ -1,6 +1,6 @@
 # shipcased architecture
 
-> Status: **step 1.** `shipcased guide` reads Playwright traces and writes a guide with annotated screenshots, with no API key and no network. Model-written text, the release note, the GitHub Action and video come in later steps (`docs/plan.md`). When the code changes the design, the same change updates this doc.
+> Status: **steps 1, 3 and 4.** `shipcased guide` reads Playwright traces and writes a guide with annotated screenshots and a release note, with no API key and no network; with `ANTHROPIC_API_KEY`, a model rewrites the text, checked against the recorded steps. `action.yml` runs it on pull requests. Video is not built (`docs/plan.md`). When the code changes the design, the same change updates this doc.
 
 ## Pipeline
 
@@ -10,16 +10,21 @@ trace.zip, or a test-results/ dir of them
 1. read      shipcased-trace::read_trace  → Run: calls, test.step titles, screencast frames
 2. steps     shipcased-trace::steps       → the user's steps: sentence, target, frames to show
 3. images    shipcased::annotate          → steps/NN.jpg with the target highlighted
-4. render    shipcased::render            → guide.md, guide.html (images embedded), steps.json
+4. context   shipcased::context           → the pull request (flags or $GITHUB_EVENT_PATH), its commits and files (assertrust-git)
+5. write     shipcased::write + model     → with a key: the model's title, intro, headings, step sentences, release note; checked
+6. render    shipcased::render            → guide.md, guide.html (images embedded), steps.json
+             shipcased::release_note      → release-note.md
 ```
 
 Crates:
 - `crates/shipcased-trace`: reading traces and picking steps. Knows nothing about output.
-- `crates/shipcased`: the CLI (clap derive), image annotation and rendering.
+- `crates/shipcased`: the CLI (clap derive), image annotation, the model's text and rendering.
 
 Reused from assertrust (github.com/BeyondFolder/assertrust, Apache-2.0), as a git dependency pinned to tag `v0.2.0`:
 - `assertrust-ir` parses the test file that the trace embeds, to name the test exactly: its `describe` names and its name (see "Which test" below).
-- Not yet: assertrust-ir does not record `test.step(...)` titles (it walks into the step callbacks but keeps no title), so a trace without the test runner's events (`test.trace`) gives steps with no titles. Recording step titles with their lines in assertrust-ir would let shipcased fill them in from the source. Later steps add `assertrust-git` (PR commits) and `assertrust-judge` (model calls).
+- `assertrust-git` reads the pull request's commits and changed files (`Repo::analyze` on `BASE...HEAD`).
+- Not yet: assertrust-ir does not record `test.step(...)` titles (it walks into the step callbacks but keeps no title), so a trace without the test runner's events (`test.trace`) gives steps with no titles. Recording step titles with their lines in assertrust-ir would let shipcased fill them in from the source.
+- Not reused: `assertrust-judge`. Its model client (`ModelJudge`) only asks for its own verdict schema and parses the answer as a verdict, so shipcased has its own small client (`model.rs`) on the same pinned `rig-core`. A public "ask this system/user prompt with this JSON schema, get the text back" in assertrust-judge would replace it.
 
 ## The trace format
 
@@ -82,16 +87,19 @@ Built from the internal selector, without a model:
 - `steps/NN.jpg` (or `.png` if the frames were PNG): one annotated image per step, numbered across the guide. `NN-result.jpg`: a test's end state.
 - `guide.md`: images linked from `steps/`.
 - `guide.html`: one page, images embedded as `data:` URLs, so it can be sent on its own.
-- `steps.json`: the data the other two are rendered from, for later steps (model-written text, release note, video).
+- `steps.json`: the data the other two are rendered from.
+- `release-note.md`: see "The release note" below.
 
-`steps/` is cleared on each run. Exit code 0 on success, 2 on a tool error (no trace, unreadable zip, unwritable output). A trace that can't be read in a directory of several is skipped with a warning.
+`steps/` is cleared on each run. With no key, the output is the same as before steps 3 and 4, plus `release-note.md`. Exit code 0 on success, 2 on a tool error (no trace, unreadable zip, unwritable output). A trace that can't be read in a directory of several is skipped with a warning.
 
 ### steps.json (`schema_version: 1`)
 
 ```jsonc
 {
   "schema_version": 1,
-  "title": "Usage guide",              // --title, the test's name for one test, or "Usage guide"
+  "title": "Usage guide",              // --title, the model's, the test's name for one test, or "Usage guide"
+  "intro": "…",                        // only when a model wrote it
+  "model": "anthropic/claude-sonnet-5-5",   // only when a model wrote the text
   "tests": [{
     "heading": "Billing › Create an invoice",
     "test": { "file": "invoices.spec.ts", "line": 3, "suites": [], "name": "create an invoice", "from": "source" },
@@ -99,8 +107,10 @@ Built from the internal selector, without a model:
     "playwright_version": "1.66.0", "browser": "chromium",
     "has_screenshots": true,
     "result_screenshot": "steps/08-result.jpg",        // or null
+    "section_headings": { "3": "Who pays and how much" },  // only with a model: by the section's first step
     "steps": [{
       "number": 2,                       // across the whole guide
+      "recorded_text": "…",              // only when the model reworded `text`: the sentence from the trace
       "screenshot": "steps/02.jpg",      // or null
       "action": "click",                 // navigate, go_back, click, double_click, tap, hover, fill, type, press, select, check, uncheck, upload
       "group": ["Start a new invoice"],  // test.step titles, outermost first
@@ -122,6 +132,42 @@ Built from the internal selector, without a model:
 
 Adding a field doesn't change `schema_version`; renaming or removing one does.
 
+## Model-written text
+
+With `ANTHROPIC_API_KEY` set (and no `--no-model`), one request goes to a Claude model (`--model` / `SHIPCASED_MODEL`, default `claude-sonnet-5-5`, assertrust's default judge model) through rig. Structured output: the JSON schema in `write::schema`. It is sent `write::SYSTEM` and a Markdown prompt: the pull request's title and description (cut at 6,000 characters), up to 40 commit messages (800 characters each), up to 80 changed files with their kind (`source`, `test`, …, from assertrust-git's classifier), then the guide as recorded: tests, titled sections by first step, step sentences, "you should see" lines. No screenshots, no diffs.
+
+The answer is text keyed by number: `tests[{test, heading}]`, `sections[{first_step, heading}]`, `steps[{step, text}]`, plus `title`, `intro` and `release_note{title, body}`. Checked in code, not by the prompt:
+- The test numbers, section first steps and step numbers must be exactly the recorded ones, in order, and every text non-empty. Otherwise the whole answer is dropped: the guide and the release note stay plain, with a warning.
+- Each step sentence must be one line of at most 400 characters; every `**name**` in it must be in the recorded sentence, its "you should see" lines or its value; every `**name**` of the recorded sentence must still be in it (except a navigation, whose address may become "Open the app"); and a fill, type or select must keep the value. A sentence that fails keeps the recorded one (`recorded_text` is then absent), with a warning.
+- The "you should see" lines are never rewritten.
+
+A failed request (no network, bad key, timeout of 180 s, a refusal) is a warning, never a failed run. `--title` wins over the model's title.
+
+The model is behind the `Writer` trait (`model.rs`); unit tests in `guide_command.rs` use a canned writer, so no test calls the network.
+
+## Context
+
+- Pull request: `--pr-title`, `--pr-body` / `--pr-body-file`; else `pull_request.title` / `.body` from `$GITHUB_EVENT_PATH`.
+- Commits: `--base` (and `--head`, default `HEAD`) → assertrust-git on `BASE...HEAD`: the commits HEAD adds since the merge-base (merges skipped), and the files changed since the merge-base. Without `--base`, the event's `pull_request.base.sha` / `.head.sha`. A bad `--base` is an error; an event range git can't read (a shallow checkout) is a warning.
+
+## The release note
+
+`release-note.md`, written by `guide` rather than a second command: it needs the same steps and the same model answer, so one run and one request give both. Ends with a pointer to the guide (`--guide-link`, default `guide.html`; the action passes the run's page, which lists the artifacts).
+- With a model: `## {release_note.title}`, its body, the pointer.
+- Without: `## {PR title, else the guide's title}`, the first prose paragraph of the description (HTML comments, headings, checklists and code fences skipped; cut at 600 characters), "What you can do:" with each test's heading, the pointer. It doesn't say it wasn't model-written (readers don't need to know); the pull request comment does.
+
+## The GitHub Action
+
+`action.yml` (composite) with three scripts in `action/`:
+1. `binary.sh`: the `path` input, or a build from the action's own source: `cargo install --locked --path crates/shipcased`, cached with `actions/cache` under a hash of the action's Cargo files and `.rs` sources. No release binaries exist yet (the repo is private); once they do, this becomes a download like assertrust's `action/run.sh`.
+2. `run.sh`: `shipcased guide --trace … --out … --guide-link <run URL>`, the key from the `anthropic-api-key` input; the release note goes to the job summary.
+3. Two uploads (`actions/upload-artifact@v7`): the folder, and `guide.html` alone with `archive: false` so it opens in a browser.
+4. `comment.sh`, on pull requests when `comment` is true: one comment starting with `<!-- shipcased -->`, found again among the bot's comments and edited on later pushes (the same approach as assertrust's action). Its footer links both artifacts and, when `steps.json` has no `model`, says the text was written without one. Failing to comment (a fork's read-only token) is a notice, not a failure.
+
+## Screenshot size
+
+Playwright's screencast for the trace is scaled to fit 800×800 (`Screencast._startScreencast` in playwright-core 1.66), unless the page's first screencast client asks for a size. A video client does: with `video: { mode: 'on', size: <viewport> }` the trace's frames are full size (verified: 1280×720 frames for a 1280×720 viewport). The annotation scales by image width ÷ viewport width, so both work. The demo app records that way now; the test fixtures are still the 800×450 ones.
+
 ## Tests
 
-`crates/shipcased/tests/guide.rs` runs the binary on real traces in `tests/fixtures/demo-results/` (about 400 KB, recorded from the demo app in a neutral temp folder so no machine paths leak) and snapshots `steps.json` and `guide.md` with insta. Traces without screenshots or without `test.trace` are made by copying a fixture without those entries. Unit tests cover selector descriptions, URL joining, title resolution and drawing.
+`crates/shipcased/tests/guide.rs` runs the binary on real traces in `tests/fixtures/demo-results/` (about 400 KB, recorded from the demo app in a neutral temp folder so no machine paths leak) and snapshots `steps.json` and `guide.md` with insta. Traces without screenshots or without `test.trace` are made by copying a fixture without those entries. Unit tests cover selector descriptions, URL joining, title resolution and drawing. `guide_command.rs`'s tests run the whole command on the fixtures with a canned model: the prompt, the rewritten `guide.md` and `release-note.md` (insta), answers that change the steps (thrown away), step sentences that name things not in the run (kept recorded), and the commits and pull request read from an event file and a temp git repo. `tests/release_note.rs` covers the plain release note and a key with an unreachable model (`ANTHROPIC_BASE_URL` on a closed local port). The test harness clears `ANTHROPIC_API_KEY`, `GITHUB_EVENT_PATH` and the like, so a developer's key or CI's event never reaches a test.

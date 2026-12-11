@@ -35,7 +35,15 @@ pub fn markdown(guide: &Guide) -> String {
             let _ = writeln!(out, "**Result:**\n\n![The page at the end]({result})\n");
         }
     }
+    if let Some(model) = &guide.model {
+        let _ = writeln!(out, "---\n\n_{}_", written_by(model));
+    }
     out
+}
+
+/// Who wrote the text, said where a model did.
+fn written_by(model: &str) -> String {
+    format!("The steps and screenshots come from a recorded test run; the wording is by {model}.")
 }
 
 fn markdown_step(out: &mut String, step: &GuideStep) {
@@ -61,6 +69,9 @@ fn markdown_step(out: &mut String, step: &GuideStep) {
 }
 
 fn intro(guide: &Guide) -> String {
+    if let Some(intro) = &guide.intro {
+        return intro.clone();
+    }
     let steps: usize = guide.tests.iter().map(|test| test.steps.len()).sum();
     let tests = guide.tests.len();
     format!(
@@ -167,9 +178,17 @@ pub fn html(guide: &Guide, out_dir: &Path) -> Result<String, String> {
     for test in &guide.tests {
         html_test(&mut out, guide, test, out_dir)?;
     }
-    out.push_str(
+    let _ = write!(
+        out,
         "<footer>Made by shipcased from a Playwright trace: the steps and screenshots come \
-         from the test run.</footer>\n</main>\n</body>\n</html>\n",
+         from the test run.{}</footer>\n</main>\n</body>\n</html>\n",
+        guide
+            .model
+            .as_deref()
+            .map_or(String::new(), |model| format!(
+                " The wording is by {}.",
+                escape(model)
+            ))
     );
     Ok(out)
 }

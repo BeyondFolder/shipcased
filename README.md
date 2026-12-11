@@ -1,38 +1,24 @@
 # shipcased
 
-Turn a Playwright trace into a step-by-step usage guide with annotated screenshots, for people who did not build the feature.
+Turn your Playwright tests into a step-by-step usage guide with annotated screenshots, and a release note, for the people who didn't build the feature: product, support, sales and customers.
 
-> Working name. Early: only the `guide` command exists. The model-written text, release note, GitHub Action and video in `docs/plan.md` are not built yet.
+Your end-to-end tests already click through every new feature. shipcased reads the trace Playwright records of that run and writes down what the test did, one step per action, with a screenshot of each step and the element to click or type in highlighted. On a pull request, the GitHub Action attaches the guide to the run and posts the release note as a comment.
 
-Built on [assertrust](https://github.com/BeyondFolder/assertrust)'s engine (Apache-2.0).
+Built on [assertrust](https://github.com/BeyondFolder/assertrust)'s engine (Apache-2.0): its test-file parser names the tests, and its git layer reads the pull request's commits.
 
-## `shipcased guide`
+## Quick start
+
+You need Rust 1.97.1 or newer, and Playwright tests that record traces.
 
 ```sh
-shipcased guide --trace test-results/ --out guide/
+cargo install --git https://github.com/BeyondFolder/shipcased shipcased
+npx playwright test          # with `use: { trace: 'on' }` in playwright.config.ts
+shipcased guide --trace test-results --out guide
 ```
 
-Needs no API key and no network. It reads Playwright traces and writes:
+Then open `guide/guide.html`.
 
-- `guide/guide.html`: one page anyone can open, with every screenshot embedded. Send it as a file.
-- `guide/guide.md`: the same guide in Markdown, with images in `guide/steps/`.
-- `guide/steps/01.jpg`, `02.jpg`, …: one screenshot per step, with the element to click or type in highlighted.
-- `guide/steps.json`: the steps as data (schema in `docs/architecture.md`).
-
-`--trace` takes one `trace.zip` or a Playwright `test-results/` directory (every `trace*.zip` under it, sorted by path). `--title` sets the guide's title.
-
-### What your tests need
-
-- Traces on: `use: { trace: 'on' }` in `playwright.config.ts`. Screenshots are part of the trace unless you set `screenshots: false`; without them the guide is text only.
-- Fast tests can end before the screencast shows their last change, so the last steps may show the page from just before. `use: { launchOptions: { slowMo: 100 } }` (a 100 ms pause after each action) fixed it for the demo app, at the cost of slower runs; you can set it only in the run that makes the guide.
-- Human step titles help most: each `test.step('Create the invoice', …)` becomes a heading.
-- Locators that read well (`getByRole('button', { name: 'Create invoice' })`, `getByLabel('Customer')`) become sentences like "Click the **Create invoice** button." A CSS selector is shown as it is.
-
-What becomes a step: navigations, clicks, typing, key presses, choosing an option, ticking a checkbox, hovering and uploads. A passing `expect` becomes a "You should see" line under the step before it.
-
-### Try it on the demo app
-
-`examples/demo-app` is a small invoices screen with two Playwright tests.
+To try it on the demo app in this repo (a small invoices screen with two tests):
 
 ```sh
 cd examples/demo-app
@@ -43,19 +29,95 @@ cd ../..
 cargo run -- guide --trace examples/demo-app/test-results --out out
 ```
 
-Then open `out/guide.html`.
+## What you get
+
+`shipcased guide --trace <trace.zip or test-results/> --out <dir>` writes:
+
+- `guide.html`: the whole guide as one page, with every screenshot embedded. Send it as a file.
+- `guide.md`: the same guide in Markdown, with its images in `steps/`.
+- `steps/01.jpg`, `02.jpg`, …: one screenshot per step, with the target highlighted, and `NN-result.jpg` for how a test left the page.
+- `release-note.md`: a short note for users about what changed, pointing to the guide.
+- `steps.json`: the steps as data (schema in `docs/architecture.md`).
+
+Each `test.step('Create the invoice', …)` becomes a section heading. Each passing `expect` becomes a "You should see" line under the step before it. Navigations, clicks, typing, key presses, choosing an option, ticking a checkbox, hovering and uploads become steps; everything else in the test is left out.
+
+## With or without a model
+
+**Without a key**, everything works offline. The steps are sentences built from your locators: `getByRole('button', { name: 'Create invoice' })` becomes "Click the **Create invoice** button." The release note is the pull request's title, the first paragraph of its description, and the names of the tests.
+
+**With `ANTHROPIC_API_KEY` set**, a Claude model rewrites the text for non-technical readers: a real title, an intro saying what the feature is for, clearer step sentences and section headings, and a release note in plain words. It is sent the pull request's title and description, its commit messages, the names of the changed files, and the steps as text. Screenshots and diffs are not sent.
+
+The recorded steps stay the ground truth, and shipcased checks that instead of trusting the model:
+
+- The model returns one sentence per step number. An answer that adds, drops, merges or reorders steps or sections is thrown away, and the plain text is kept.
+- A step sentence that names something on screen that the recorded step and its checks don't, leaves out a name the recorded step has, or drops the value typed keeps its recorded sentence, with a warning.
+- If the model can't be reached or answers badly, the run still succeeds with the plain text, and says why on stderr and in `steps.json`'s `warnings`.
+
+`--model` (or `SHIPCASED_MODEL`) picks the model; the default is `claude-sonnet-5-5`. `--no-model` turns it off even when a key is set.
+
+Where the pull request comes from:
+
+- `--pr-title`, and `--pr-body` or `--pr-body-file`. In GitHub Actions they are read from the event (`$GITHUB_EVENT_PATH`) when not given.
+- `--base <rev>` (and `--head`, default `HEAD`) for the commits: what head adds since it split off from base. In GitHub Actions, the pull request's base and head, which need the full history: check out with `fetch-depth: 0`.
+
+`--guide-link <url>` sets where the release note points for the guide (default `guide.html`, next to it).
+
+## GitHub Action
+
+```yaml
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write # for the release note comment
+
+jobs:
+  guide:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # … install and run your Playwright tests, with trace: 'on' …
+      - uses: BeyondFolder/shipcased@main
+        if: success() || failure()
+        with:
+          trace: test-results
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }} # optional
+```
+
+The action writes the guide and uploads the folder as the `shipcased-guide` artifact, plus `guide.html` on its own as a second artifact that opens in a browser. It adds the release note to the job summary and posts it as one comment on the pull request, edited on later pushes instead of posted again. The comment links to both artifacts and says when the text was written without a model. A full example that runs the demo app's tests: [`examples/workflow.yml`](examples/workflow.yml).
+
+Inputs: `trace` (default `test-results`), `out` (default `shipcased-guide`), `anthropic-api-key`, `model`, `comment` (default `true`), `artifact-name`, `path` (a shipcased binary to run instead of building one) and `github-token`. Output: `guide-url`, the address of `guide.html`.
+
+There are no release binaries yet, so the action builds shipcased from its own source with the runner's cargo and caches the build. The first run on each new version of the action builds it, which takes a while; later runs restore it from the cache. Once releases exist, the action will download a binary instead.
+
+## What your tests need
+
+- Traces on: `use: { trace: 'on' }`. Screenshots are part of the trace unless you set `screenshots: false`; without them the guide is text only.
+- Sharper screenshots: by default the trace's screenshots are scaled down to fit 800×800 (800×450 for a 1280×720 window). Recording a video at the window's size makes them full size, because Playwright shares one screen recording per page: `use: { video: { mode: 'on', size: { width: 1280, height: 720 } } }`. It also writes a `video.webm` per test. The demo app does this.
+- Fast tests can end before the screen recording shows their last change, so the last steps may show the page from just before. `use: { launchOptions: { slowMo: 100 } }` (a 100 ms pause after each action) fixed it for the demo app, at the cost of slower runs.
+- Human step titles help most: each `test.step('…')` becomes a heading.
+- Locators that read well (`getByRole`, `getByLabel`) become clear sentences. A CSS selector is shown as it is.
+
+## Limits
+
+- Not built yet: the narrated demo video.
+- The model is Claude only (Anthropic's API).
+- Only Playwright traces, verified on Playwright 1.66 with Chromium. Older trace formats are read on a best-effort basis, without fixtures to prove them.
+- The checks on the model's text are structural: they catch added, dropped or reordered steps and names that aren't in the recording, not every wrong word. The intro and release note are only as accurate as the pull request's description.
+- The GitHub Action has not been run on GitHub's runners yet.
 
 ## Building
-
-Rust (edition 2024, 1.97.1 or newer):
 
 ```sh
 cargo build --release
 cargo test
 ```
 
-How it works, and the trace format facts it relies on: `docs/architecture.md`.
+How it works, and the trace format facts it relies on: [`docs/architecture.md`](docs/architecture.md).
 
 ## License
 
-Apache-2.0.
+[Apache-2.0](LICENSE). Built on [assertrust](https://github.com/BeyondFolder/assertrust) (Apache-2.0).

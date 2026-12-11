@@ -35,12 +35,29 @@ pub fn create_invoice_trace() -> PathBuf {
     demo_results().join("invoices-create-an-invoice-and-mark-it-as-paid-chromium/trace.zip")
 }
 
+/// What shipcased reads from the environment: cleared, so a developer's key or a CI
+/// event never reaches a test.
+const ENV: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_BASE_URL",
+    "SHIPCASED_MODEL",
+    "GITHUB_EVENT_PATH",
+];
+
 /// Runs `shipcased` with `args`.
 pub fn shipcased(args: &[&str]) -> Run {
-    let output = Command::new(BINARY)
-        .args(args)
-        .output()
-        .expect("run shipcased");
+    shipcased_with(args, &[])
+}
+
+/// Runs `shipcased` with `args` and the environment variables `env`.
+pub fn shipcased_with(args: &[&str], env: &[(&str, &str)]) -> Run {
+    let mut command = Command::new(BINARY);
+    command.args(args);
+    for name in ENV {
+        command.env_remove(name);
+    }
+    command.envs(env.iter().copied());
+    let output = command.output().expect("run shipcased");
     Run {
         code: output.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

@@ -1,0 +1,20 @@
+---
+source: crates/shipcased/src/guide_command.rs
+assertion_line: 571
+expression: change
+---
+# Pull request: Mark invoices as paid
+
+Support asked for this.
+
+# Commits (BASE...HEAD), oldest first
+
+## HEAD
+Mark an invoice as paid
+
+From the list, one click.
+
+# Changed files
+
+- M app.js (source)
+- A tests/paid.spec.ts (test)

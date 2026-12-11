@@ -10,16 +10,21 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 shipcased-trace = { path = "crates/shipcased-trace" }
-# assertrust's engine, pinned to a release. Later steps add assertrust-git and assertrust-judge.
+# assertrust's engine, pinned to a release: its test-file parser and its git input layer.
+assertrust-git = { git = "https://github.com/BeyondFolder/assertrust", tag = "v0.2.0" }
 assertrust-ir = { git = "https://github.com/BeyondFolder/assertrust", tag = "v0.2.0" }
 base64 = "0.23.1"
-clap = { version = "4.6", features = ["derive"] }
+clap = { version = "4.6", features = ["derive", "env"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 insta = { version = "1.49", features = ["json"] }
+# The model client, the same pinned version assertrust-judge uses (rig ships breaking 0.x
+# releases often).
+rig-core = { version = "=0.46.0", default-features = false, features = ["reqwest", "rustls"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.154"
 sha1_smol = { version = "1.0.1", features = ["std"] }
 tempfile = "3.27"
+tokio = { version = "1.54.1", features = ["rt", "time"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [workspace.lints.rust]

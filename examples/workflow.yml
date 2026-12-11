@@ -1,0 +1,41 @@
+# An example workflow: copy it to .github/workflows/ in your repo and adjust the paths.
+#
+# On every pull request it runs the Playwright tests (here the demo app's, in
+# examples/demo-app), then shipcased: the guide becomes an artifact of the run and the
+# release note a comment on the pull request, updated on every push.
+#
+# The tests must record traces: `use: { trace: 'on' }` in playwright.config.ts.
+name: Usage guide
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write # for the release note comment
+
+jobs:
+  guide:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The whole history, so the model is told the pull request's commits.
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Run the Playwright tests
+        working-directory: examples/demo-app
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test
+      - uses: BeyondFolder/shipcased@main
+        # Make a guide from the tests that passed even when another one failed.
+        if: success() || failure()
+        with:
+          trace: examples/demo-app/test-results
+          # Optional: without a key, the guide and release note are plain text from the
+          # trace and the pull request.
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}

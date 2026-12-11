@@ -1,0 +1,109 @@
+---
+source: crates/shipcased/src/guide_command.rs
+assertion_line: 420
+expression: "read(&out.path().join(\"guide.md\"))"
+---
+# Send an invoice and record its payment
+
+Create an invoice, email it to your customer and mark it as paid when the money arrives. The Unpaid tab and the search show who still owes you.
+
+## Create, send and close an invoice
+
+### Open your invoices
+
+**Step 1.** Open the app to see the **Invoices** page.
+
+![Step 1: Open the app to see the Invoices page.](steps/01.jpg)
+
+You should see:
+
+- The **Invoices** heading is shown.
+
+### Start an invoice
+
+**Step 2.** Click the **+ New invoice** button.
+
+![Step 2: Click the + New invoice button.](steps/02.jpg)
+
+You should see:
+
+- The dialog is shown.
+
+### Who pays and how much
+
+**Step 3.** Type “Juniper Design Co.” in the **Customer** field.
+
+![Step 3: Type “Juniper Design Co.” in the Customer field.](steps/03.jpg)
+
+**Step 4.** Type “980” in the **Amount (USD)** field.
+
+![Step 4: Type “980” in the Amount (USD) field.](steps/04.jpg)
+
+**Step 5.** Choose **30 days** in the **Due in** dropdown.
+
+![Step 5: Choose 30 days in the Due in dropdown.](steps/05.jpg)
+
+**Step 6.** Tick **Email it to the customer now** to send it straight away.
+
+![Step 6: Tick Email it to the customer now to send it straight away.](steps/06.jpg)
+
+### Create and send it
+
+**Step 7.** Click **Create invoice**.
+
+![Step 7: Click Create invoice.](steps/07.jpg)
+
+You should see:
+
+- The status message reads “INV-1044 created and emailed”.
+- The **Juniper Design Co.** row includes “Unpaid”.
+
+### Record the payment
+
+**Step 8.** Click **Mark INV-1044 as paid** once the customer has paid.
+
+![Step 8: Click Mark INV-1044 as paid once the customer has paid.](steps/08.jpg)
+
+You should see:
+
+- The **Juniper Design Co.** row includes “Paid”.
+
+**Result:**
+
+![The page at the end](steps/08-result.jpg)
+
+## Find unpaid invoices
+
+### Open your invoices
+
+**Step 9.** Open the app.
+
+![Step 9: Open the app.](steps/09.jpg)
+
+### See what is unpaid
+
+**Step 10.** Click the **Unpaid** tab to see what is still owed.
+
+![Step 10: Click the Unpaid tab to see what is still owed.](steps/10.jpg)
+
+You should see:
+
+- There are 3 rows on screen.
+
+### Find a customer
+
+**Step 11.** Type “orbit” in the **Search customer** field.
+
+![Step 11: Type “orbit” in the Search customer field.](steps/11.jpg)
+
+You should see:
+
+- The **Orbit Labs** row is shown.
+
+**Step 12.** Press **Enter** in the **Search customer** field to search.
+
+![Step 12: Press Enter in the Search customer field to search.](steps/12.jpg)
+
+---
+
+_The steps and screenshots come from a recorded test run; the wording is by anthropic/canned._

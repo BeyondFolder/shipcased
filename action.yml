@@ -1,0 +1,94 @@
+name: shipcased
+description: "Turns your Playwright traces into a step-by-step usage guide with screenshots, and posts a release note on the pull request."
+author: BeyondFolder
+branding:
+  icon: book-open
+  color: orange
+
+inputs:
+  trace:
+    description: A Playwright trace zip, or the `test-results/` directory the tests wrote (every `trace*.zip` under it). Record traces with `trace: 'on'`.
+    default: test-results
+  out:
+    description: Where to write the guide.
+    default: shipcased-guide
+  anthropic-api-key:
+    description: An Anthropic API key, from a secret. With it a model rewrites the guide for non-technical readers and writes the release note; without it, both are plain text from the trace and the pull request.
+    default: ""
+  model:
+    description: The model to ask, like `claude-sonnet-5-5`. By default, shipcased's.
+    default: ""
+  comment:
+    description: Post the release note as one comment on the pull request, updated on every push.
+    default: "true"
+  artifact-name:
+    description: The name of the artifact holding the whole guide folder.
+    default: shipcased-guide
+  path:
+    description: Run this shipcased binary instead of building one from the action's source.
+    default: ""
+  github-token:
+    description: The token that posts the pull request comment (needs `pull-requests: write`).
+    default: ${{ github.token }}
+
+outputs:
+  guide-url:
+    description: The download address of guide.html, the one-page guide with its screenshots inside.
+    value: ${{ steps.page.outputs.artifact-url }}
+
+runs:
+  using: composite
+  steps:
+    # No release binaries yet: the binary is built from this action's own source with cargo
+    # (preinstalled on GitHub's runners) and cached by a hash of that source. The first run
+    # on a new version builds it; later runs restore it.
+    - name: Find the shipcased build
+      id: bin
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+      run: '"$GITHUB_ACTION_PATH/action/binary.sh"'
+    - name: Restore the shipcased build
+      if: inputs.path == ''
+      id: cache
+      uses: actions/cache@v6
+      with:
+        path: ${{ steps.bin.outputs.dir }}
+        key: ${{ steps.bin.outputs.key }}
+    - name: Build shipcased
+      if: inputs.path == '' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        ROOT: ${{ steps.bin.outputs.dir }}
+      run: cargo install --locked --path "$GITHUB_ACTION_PATH/crates/shipcased" --root "$ROOT"
+    - name: Write the guide
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/action/run.sh"'
+      env:
+        BINARY: ${{ steps.bin.outputs.binary }}
+        INPUT_TRACE: ${{ inputs.trace }}
+        INPUT_OUT: ${{ inputs.out }}
+        INPUT_API_KEY: ${{ inputs.anthropic-api-key }}
+        INPUT_MODEL: ${{ inputs.model }}
+    - name: Upload the guide folder
+      id: folder
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ inputs.out }}
+    # guide.html on its own, unzipped: one file that opens in a browser.
+    - name: Upload guide.html
+      id: page
+      uses: actions/upload-artifact@v7
+      with:
+        path: ${{ inputs.out }}/guide.html
+        archive: false
+    - name: Comment on the pull request
+      if: inputs.comment == 'true' && github.event.pull_request.number
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/action/comment.sh"'
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        INPUT_OUT: ${{ inputs.out }}
+        PAGE_URL: ${{ steps.page.outputs.artifact-url }}
+        FOLDER_URL: ${{ steps.folder.outputs.artifact-url }}

@@ -1,16 +1,63 @@
-//! `shipcased guide`: traces in, `guide.md`, `guide.html`, `steps.json` and `steps/` out.
+//! `shipcased guide`: traces in, `guide.md`, `guide.html`, `steps.json`, `steps/` and
+//! `release-note.md` out.
 
+use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use shipcased_trace::{Run, Step, find_traces, read_trace, steps};
 
 use crate::annotate::{annotate, is_blank};
 use crate::cli::GuideArgs;
+use crate::context::Context;
 use crate::guide::{Guide, GuideStep, GuideTest, SCHEMA_VERSION, heading};
-use crate::render;
+use crate::model::{Anthropic, Writer};
+use crate::{release_note, render, write};
 
+/// Runs the command with what the environment gives: the GitHub Actions event, and a model
+/// when `ANTHROPIC_API_KEY` is set (and `--no-model` isn't).
 pub fn run(args: &GuideArgs) -> Result<(), String> {
+    let place = Env {
+        event: env::var_os("GITHUB_EVENT_PATH").map(PathBuf::from),
+        repo: PathBuf::from("."),
+    };
+    let keyed = env::var("ANTHROPIC_API_KEY").is_ok_and(|key| !key.trim().is_empty());
+    let mut warnings = Vec::new();
+    let writer = if keyed && !args.no_model {
+        match Anthropic::connect(&args.model) {
+            Ok(model) => Some(model),
+            Err(err) => {
+                warnings.push(format!("no model-written text: {err}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    run_with(
+        args,
+        &place,
+        writer.as_ref().map(|w| w as &dyn Writer),
+        warnings,
+    )
+}
+
+/// Where the command looks for what the flags leave out.
+pub struct Env {
+    /// The GitHub Actions event file, for the pull request.
+    pub event: Option<PathBuf>,
+    /// A directory in the git repository, for the commits.
+    pub repo: PathBuf,
+}
+
+/// The command, given where to look and the model to ask (none: plain text).
+pub fn run_with(
+    args: &GuideArgs,
+    place: &Env,
+    writer: Option<&dyn Writer>,
+    mut warnings: Vec<String>,
+) -> Result<(), String> {
+    let context = Context::gather(args, place.event.as_deref(), &place.repo, &mut warnings)?;
     let traces = find_traces(&args.trace).map_err(|err| err.to_string())?;
     if traces.is_empty() {
         return Err(format!(
@@ -27,7 +74,6 @@ pub fn run(args: &GuideArgs) -> Result<(), String> {
     fs::create_dir_all(&steps_dir)
         .map_err(|err| format!("couldn't create {}: {err}", steps_dir.display()))?;
 
-    let mut warnings = Vec::new();
     let mut runs = Vec::new();
     for path in &traces {
         match read_trace(path) {
@@ -56,12 +102,30 @@ pub fn run(args: &GuideArgs) -> Result<(), String> {
             [only] => only.heading.clone(),
             _ => "Usage guide".to_owned(),
         });
-    let guide = Guide {
+    let mut guide = Guide {
         schema_version: SCHEMA_VERSION,
         title,
+        intro: None,
+        model: None,
         tests,
         warnings,
     };
+
+    let mut note = None;
+    if let Some(writer) = writer {
+        match write::ask(writer, &guide, &context) {
+            Ok(answer) => {
+                let kept = write::apply(&mut guide, &answer, writer.model(), args.title.is_some());
+                guide.warnings.extend(kept);
+                note = Some(release_note::written(&answer, &args.guide_link));
+            }
+            Err(err) => guide.warnings.push(format!(
+                "the model's text wasn't used, so the guide and release note are the plain \
+                 ones: {err}"
+            )),
+        }
+    }
+    let note = note.unwrap_or_else(|| release_note::plain(&guide, &context, &args.guide_link));
 
     let json = serde_json::to_string_pretty(&guide).map_err(|err| err.to_string())? + "\n";
     write(&args.out.join("steps.json"), json.as_bytes())?;
@@ -73,6 +137,7 @@ pub fn run(args: &GuideArgs) -> Result<(), String> {
         &args.out.join("guide.html"),
         render::html(&guide, &args.out)?.as_bytes(),
     )?;
+    write(&args.out.join("release-note.md"), note.as_bytes())?;
 
     for warning in &guide.warnings {
         eprintln!("shipcased: warning: {warning}");
@@ -89,6 +154,10 @@ pub fn run(args: &GuideArgs) -> Result<(), String> {
         guide.tests.len(),
         args.out.join("guide.html").display()
     );
+    match &guide.model {
+        Some(model) => println!("The text and release note were written by {model}."),
+        None => println!("No model was used: the text comes from the trace and the pull request."),
+    }
     Ok(())
 }
 
@@ -120,6 +189,7 @@ fn build_test(
         guide_steps.push(GuideStep {
             number: *number,
             screenshot,
+            recorded_text: None,
             step,
         });
     }
@@ -161,6 +231,7 @@ fn build_test(
         has_screenshots,
         steps: guide_steps,
         result_screenshot,
+        section_headings: Default::default(),
     })
 }
 
@@ -207,4 +278,374 @@ fn label(root: &Path, source: &Path) -> String {
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::write(path, bytes).map_err(|err| format!("couldn't write {}: {err}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    //! The whole command on the demo traces, with a canned model: what it is sent, and
+    //! what happens to answers that keep to the recording and to answers that don't.
+
+    use std::cell::RefCell;
+    use std::process::Command;
+
+    use clap::Parser as _;
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::cli::{Cli, Command as Sub};
+
+    /// Answers every prompt with `answer`, and keeps the prompt.
+    struct Canned {
+        answer: Result<String, String>,
+        prompt: RefCell<String>,
+    }
+
+    impl Canned {
+        fn new(answer: Value) -> Self {
+            Self {
+                answer: Ok(answer.to_string()),
+                prompt: RefCell::default(),
+            }
+        }
+    }
+
+    impl Writer for Canned {
+        fn model(&self) -> &str {
+            "anthropic/canned"
+        }
+
+        fn write(&self, system: &str, user: &str, _schema: &Value) -> Result<String, String> {
+            assert_eq!(system, write::SYSTEM);
+            *self.prompt.borrow_mut() = user.to_owned();
+            self.answer.clone()
+        }
+    }
+
+    fn fixtures() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/demo-results")
+    }
+
+    fn args(out: &Path, extra: &[&str]) -> GuideArgs {
+        let mut argv = vec![
+            "shipcased".to_owned(),
+            "guide".to_owned(),
+            "--trace".to_owned(),
+            fixtures().display().to_string(),
+            "--out".to_owned(),
+            out.display().to_string(),
+        ];
+        argv.extend(extra.iter().map(|arg| (*arg).to_owned()));
+        let Sub::Guide(args) = Cli::try_parse_from(argv).unwrap().command;
+        args
+    }
+
+    fn nowhere() -> Env {
+        Env {
+            event: None,
+            repo: PathBuf::from("."),
+        }
+    }
+
+    fn read(path: &Path) -> String {
+        fs::read_to_string(path).unwrap()
+    }
+
+    /// An answer that keeps to the demo's 2 tests, 8 titled sections and 12 steps.
+    fn good_answer() -> Value {
+        let steps = [
+            "Open the app to see the **Invoices** page.",
+            "Click the **+ New invoice** button.",
+            "Type “Juniper Design Co.” in the **Customer** field.",
+            "Type “980” in the **Amount (USD)** field.",
+            "Choose **30 days** in the **Due in** dropdown.",
+            "Tick **Email it to the customer now** to send it straight away.",
+            "Click **Create invoice**.",
+            "Click **Mark INV-1044 as paid** once the customer has paid.",
+            "Open the app.",
+            "Click the **Unpaid** tab to see what is still owed.",
+            "Type “orbit” in the **Search customer** field.",
+            "Press **Enter** in the **Search customer** field to search.",
+        ];
+        let sections = [
+            (1, "Open your invoices"),
+            (2, "Start an invoice"),
+            (3, "Who pays and how much"),
+            (7, "Create and send it"),
+            (8, "Record the payment"),
+            (9, "Open your invoices"),
+            (10, "See what is unpaid"),
+            (11, "Find a customer"),
+        ];
+        json!({
+            "title": "Send an invoice and record its payment",
+            "intro": "Create an invoice, email it to your customer and mark it as paid \
+                      when the money arrives. The Unpaid tab and the search show who still owes you.",
+            "tests": [
+                { "test": 1, "heading": "Create, send and close an invoice" },
+                { "test": 2, "heading": "Find unpaid invoices" },
+            ],
+            "sections": sections
+                .iter()
+                .map(|(n, heading)| json!({ "first_step": n, "heading": heading }))
+                .collect::<Vec<_>>(),
+            "steps": steps
+                .iter()
+                .enumerate()
+                .map(|(i, text)| json!({ "step": i + 1, "text": text }))
+                .collect::<Vec<_>>(),
+            "release_note": {
+                "title": "Invoices you can send and close",
+                "body": "- Email an invoice to your customer as you create it.\n\
+                         - Mark it as paid from the list.",
+            },
+        })
+    }
+
+    #[test]
+    fn a_model_rewrites_the_text_and_writes_the_release_note() {
+        let out = tempfile::tempdir().unwrap();
+        let canned = Canned::new(good_answer());
+        let args = args(
+            out.path(),
+            &[
+                "--pr-title",
+                "Invoices: send and mark as paid",
+                "--pr-body",
+                "Customers can email an invoice and mark it as paid.",
+            ],
+        );
+        run_with(&args, &nowhere(), Some(&canned), Vec::new()).unwrap();
+
+        insta::assert_snapshot!("canned_prompt", canned.prompt.borrow());
+        insta::assert_snapshot!("canned_guide_md", read(&out.path().join("guide.md")));
+        insta::assert_snapshot!(
+            "canned_release_note",
+            read(&out.path().join("release-note.md"))
+        );
+        let steps: Value = serde_json::from_str(&read(&out.path().join("steps.json"))).unwrap();
+        assert_eq!(steps["model"], "anthropic/canned");
+        assert_eq!(steps["warnings"], json!([]));
+        assert_eq!(
+            steps["tests"][0]["steps"][6]["recorded_text"],
+            "Click the **Create invoice** button."
+        );
+        assert!(
+            read(&out.path().join("guide.html")).contains("The wording is by anthropic/canned.")
+        );
+    }
+
+    #[test]
+    fn an_answer_that_changes_the_steps_is_thrown_away() {
+        let mut dropped = good_answer();
+        dropped["steps"].as_array_mut().unwrap().remove(4);
+        let mut reordered = good_answer();
+        reordered["steps"].as_array_mut().unwrap().swap(0, 1);
+        let mut no_intro = good_answer();
+        no_intro["intro"] = json!(" ");
+        let mut merged_section = good_answer();
+        merged_section["sections"].as_array_mut().unwrap().remove(2);
+        let failed = Canned {
+            answer: Err("overloaded".to_owned()),
+            prompt: RefCell::default(),
+        };
+        let plain = tempfile::tempdir().unwrap();
+        run_with(&args(plain.path(), &[]), &nowhere(), None, Vec::new()).unwrap();
+
+        for (canned, why) in [
+            (Canned::new(dropped), "the recorded ones are"),
+            (Canned::new(reordered), "the recorded ones are"),
+            (Canned::new(merged_section), "the answer's sections"),
+            (Canned::new(json!("I can't help with that")), "has no tests"),
+            (Canned::new(no_intro), "has no intro"),
+            (failed, "overloaded"),
+        ] {
+            let out = tempfile::tempdir().unwrap();
+            run_with(
+                &args(out.path(), &[]),
+                &nowhere(),
+                Some(&canned),
+                Vec::new(),
+            )
+            .unwrap();
+            let steps: Value = serde_json::from_str(&read(&out.path().join("steps.json"))).unwrap();
+            let warning = steps["warnings"][0].as_str().unwrap();
+            assert!(
+                warning.contains("the plain ones") && warning.contains(why),
+                "{warning}"
+            );
+            assert_eq!(steps.get("model"), None);
+            for file in ["guide.md", "release-note.md"] {
+                assert_eq!(read(&out.path().join(file)), read(&plain.path().join(file)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_that_names_what_the_run_does_not_show_keeps_its_recorded_sentence() {
+        let mut answer = good_answer();
+        answer["steps"][1]["text"] = json!("Click **New** in the **Billing** menu.");
+        answer["steps"][2]["text"] = json!("Type the customer's name in the **Customer** field.");
+        answer["steps"][6]["text"] = json!("Click the button.");
+        let out = tempfile::tempdir().unwrap();
+        let canned = Canned::new(answer);
+        run_with(
+            &args(out.path(), &[]),
+            &nowhere(),
+            Some(&canned),
+            Vec::new(),
+        )
+        .unwrap();
+        let steps: Value = serde_json::from_str(&read(&out.path().join("steps.json"))).unwrap();
+        assert_eq!(
+            steps["warnings"],
+            json!([
+                "step 2 kept its recorded sentence: the model's sentence names **New**, which the run doesn't show",
+                "step 3 kept its recorded sentence: the model's sentence leaves out the value “Juniper Design Co.”",
+                "step 7 kept its recorded sentence: the model's sentence leaves out **Create invoice**",
+            ])
+        );
+        let first = &steps["tests"][0]["steps"];
+        assert_eq!(first[1]["text"], "Click the **+ New invoice** button.");
+        assert_eq!(first[1].get("recorded_text"), None);
+        // The rest of the answer is used.
+        assert_eq!(steps["title"], "Send an invoice and record its payment");
+        assert_eq!(
+            first[3]["text"],
+            "Type “980” in the **Amount (USD)** field."
+        );
+    }
+
+    #[test]
+    fn a_title_given_on_the_command_line_stays() {
+        let out = tempfile::tempdir().unwrap();
+        let canned = Canned::new(good_answer());
+        let args = args(out.path(), &["--title", "Billing"]);
+        run_with(&args, &nowhere(), Some(&canned), Vec::new()).unwrap();
+        assert!(read(&out.path().join("guide.md")).starts_with("# Billing\n"));
+    }
+
+    /// git in a temp repo, isolated from the developer's config.
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Dev")
+            .env("GIT_AUTHOR_EMAIL", "dev@example.com")
+            .env("GIT_COMMITTER_NAME", "Dev")
+            .env("GIT_COMMITTER_EMAIL", "dev@example.com")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn repo_with_a_feature() -> (tempfile::TempDir, String, String) {
+        let repo = tempfile::tempdir().unwrap();
+        let dir = repo.path();
+        git(dir, &["init", "-q", "-b", "main"]);
+        fs::write(dir.join("app.js"), "list();\n").unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-q", "-m", "Invoice list"]);
+        let base = git(dir, &["rev-parse", "HEAD"]);
+        fs::write(dir.join("app.js"), "list();\nmarkPaid();\n").unwrap();
+        fs::create_dir(dir.join("tests")).unwrap();
+        fs::write(dir.join("tests/paid.spec.ts"), "test('paid', () => {});\n").unwrap();
+        git(dir, &["add", "."]);
+        git(
+            dir,
+            &[
+                "commit",
+                "-q",
+                "-m",
+                "Mark an invoice as paid\n\nFrom the list, one click.",
+            ],
+        );
+        let head = git(dir, &["rev-parse", "HEAD"]);
+        (repo, base, head)
+    }
+
+    #[test]
+    fn the_model_is_told_the_commits_and_the_pull_request_from_the_event() {
+        let (repo, base, head) = repo_with_a_feature();
+        let event = repo.path().join("event.json");
+        fs::write(
+            &event,
+            json!({ "pull_request": {
+                "title": "Mark invoices as paid",
+                "body": "Support asked for this.",
+                "base": { "sha": base },
+                "head": { "sha": head },
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let canned = Canned::new(good_answer());
+        let place = Env {
+            event: Some(event),
+            repo: repo.path().to_owned(),
+        };
+        run_with(&args(out.path(), &[]), &place, Some(&canned), Vec::new()).unwrap();
+        let prompt = canned.prompt.borrow();
+        let change = &prompt[..prompt.find("# The recorded guide").unwrap()];
+        let change = change.replace(&base, "BASE").replace(&head, "HEAD");
+        let change = change
+            .replace(&base[..7], "BASE")
+            .replace(&head[..7], "HEAD");
+        insta::assert_snapshot!("event_and_commits_prompt", change);
+    }
+
+    #[test]
+    fn flags_win_over_the_event_and_a_bad_base_from_the_event_only_warns() {
+        let out = tempfile::tempdir().unwrap();
+        let event = out.path().join("event.json");
+        fs::write(
+            &event,
+            json!({ "pull_request": {
+                "title": "From the event",
+                "body": "Event body.",
+                "base": { "sha": "0000000000000000000000000000000000000001" },
+                "head": { "sha": "0000000000000000000000000000000000000002" },
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let place = Env {
+            event: Some(event),
+            repo: out.path().to_owned(),
+        };
+        let guide_dir = out.path().join("guide");
+        run_with(
+            &args(&guide_dir, &["--pr-title", "From the flag"]),
+            &place,
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+        let note = read(&guide_dir.join("release-note.md"));
+        assert!(
+            note.starts_with("## From the flag\n\nEvent body.\n"),
+            "{note}"
+        );
+        let steps: Value = serde_json::from_str(&read(&guide_dir.join("steps.json"))).unwrap();
+        assert!(
+            steps["warnings"][0]
+                .as_str()
+                .unwrap()
+                .contains("couldn't read the pull request's commits"),
+            "{steps:#}"
+        );
+
+        // A --base given on the command line that git can't find is the user's mistake.
+        let err = run_with(
+            &args(&guide_dir, &["--base", "nope"]),
+            &place,
+            None,
+            Vec::new(),
+        )
+        .unwrap_err();
+        assert!(!err.is_empty());
+    }
 }
