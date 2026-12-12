@@ -117,7 +117,8 @@ shipcased checks the answer instead of trusting it:
 `shipcased video --trace test-results --guide guide --out video` makes a short narrated video of the same tests, for people who would rather watch than read:
 
 - `demo.mp4`: 1280×720, H.264 and AAC, plays in browsers and on phones.
-- `demo.vtt`: the captions, one per scene (`<track kind="captions">`).
+- `demo.vtt`: the captions, one per spoken line (`<track kind="captions">`).
+- `demo.json`: when each section and step plays (seconds), for a page that marks the step playing or seeks to one.
 - `poster.jpg`: the title card, for `<video poster>`.
 
 A raw recording of a test is fast and jerky, with no pacing and a cursor you can't see. The video is made from the trace's own screenshots instead, re-paced for a viewer: a title card, a card per test, then for each step the page before it, a cursor moving to where the test clicked, the camera zooming in on the element, a ring where the click lands (or the typed text appearing in the field, or the key pressed), then the page after, zooming back out when the change is elsewhere on the page. A caption bar shows the step's sentence and its section; an end card closes. The waits between actions are cut.

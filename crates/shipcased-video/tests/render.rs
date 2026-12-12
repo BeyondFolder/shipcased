@@ -168,6 +168,14 @@ fn a_brisk_video_says_each_section_title() {
     assert!(brisk.narrated && brisk.warnings.is_empty(), "{brisk:?}");
     let captions = std::fs::read_to_string(&brisk.captions).expect("the captions");
     insta::assert_snapshot!(captions);
+    // demo.json: the same times as the captions, a section per line, a step per scene.
+    let written = std::fs::read_to_string(&brisk.timeline).expect("demo.json");
+    insta::assert_snapshot!("brisk_demo_json", written);
+    let timeline: serde_json::Value = serde_json::from_str(&written).expect("demo.json's JSON");
+    assert_eq!(
+        timeline["duration"].as_f64(),
+        Some(round_ms(brisk.duration))
+    );
     let other = tempfile::tempdir().expect("temp dir");
     let steady = length(&options(other.path()));
     assert!(
@@ -176,6 +184,10 @@ fn a_brisk_video_says_each_section_title() {
         brisk.duration,
         steady.duration
     );
+}
+
+fn round_ms(seconds: f64) -> f64 {
+    (seconds * 1000.0).round() / 1000.0
 }
 
 /// Writes a line for each section it is shown, plus `extra`.

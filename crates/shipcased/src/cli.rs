@@ -22,10 +22,10 @@ pub enum Command {
     /// changes since the last release. A model writes the text: it needs ANTHROPIC_API_KEY,
     /// or --no-model for plain text from the trace alone.
     Guide(GuideArgs),
-    /// Make a narrated demo video (demo.mp4, demo.vtt captions, poster.jpg) from the same
-    /// traces, re-paced for a viewer. Needs ffmpeg; with ELEVENLABS_API_KEY set, ElevenLabs
-    /// narrates it (a line per section by default), otherwise the video is silent with
-    /// captions.
+    /// Make a narrated demo video (demo.mp4, demo.vtt captions, demo.json timings,
+    /// poster.jpg) from the same traces, re-paced for a viewer. Needs ffmpeg; with
+    /// ELEVENLABS_API_KEY set, ElevenLabs narrates it (a line per section by default),
+    /// otherwise the video is silent with captions.
     Video(crate::video_command::VideoArgs),
 }
 

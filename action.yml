@@ -37,7 +37,7 @@ inputs:
     description: "The token that posts the pull request comment (needs `pull-requests: write`)."
     default: ${{ github.token }}
   video:
-    description: "Also make the demo video (demo.mp4, demo.vtt captions, poster.jpg) of the same traces with the guide's text, and upload it as the `<artifact-name>-video` artifact. Needs ffmpeg, installed when the runner lacks it."
+    description: "Also make the demo video (demo.mp4, demo.vtt captions, demo.json timings, poster.jpg) of the same traces with the guide's text, and upload it as the `<artifact-name>-video` artifact. Needs ffmpeg, installed when the runner lacks it."
     default: "false"
   elevenlabs-api-key:
     description: "An ElevenLabs API key, from a secret, for the video's narration (a paid API, billed per character; clips are cached between runs). Without it the video is silent, with captions."

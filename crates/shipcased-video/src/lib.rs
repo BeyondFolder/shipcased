@@ -10,8 +10,9 @@
 //! steps, which play quickly; [`Pace::Steady`] says every step, at the earlier pace. Scenes
 //! last at least as long as what is said over them, and long waits are cut.
 //!
-//! [`make`] writes `demo.mp4` (H.264 and AAC, 1280×720), `demo.vtt` (captions) and
-//! `poster.jpg`. Frames are drawn here and piped to `ffmpeg`, which must be installed.
+//! [`make`] writes `demo.mp4` (H.264 and AAC, 1280×720), `demo.vtt` (captions),
+//! `demo.json` (when each section and step plays, [`Timed`]) and `poster.jpg`. Frames are
+//! drawn here and piped to `ffmpeg`, which must be installed.
 
 mod draw;
 mod encode;
@@ -49,7 +50,7 @@ pub struct Options {
     pub trace: PathBuf,
     /// A folder a `shipcased guide` run wrote: its `steps.json` gives the text.
     pub guide: Option<PathBuf>,
-    /// Where `demo.mp4`, `demo.vtt` and `poster.jpg` go.
+    /// Where `demo.mp4`, `demo.vtt`, `demo.json` and `poster.jpg` go.
     pub out: PathBuf,
     pub title: Option<String>,
     /// Replaces the recorded origin in "Open …" sentences, as in the guide.
@@ -112,6 +113,8 @@ pub struct Made {
     pub video: PathBuf,
     pub captions: PathBuf,
     pub poster: PathBuf,
+    /// `demo.json`: when each section and step plays ([`Timed`]).
+    pub timeline: PathBuf,
     /// Seconds.
     pub duration: f64,
     pub tests: usize,
@@ -176,6 +179,8 @@ struct Group {
     /// The part of its first step.
     first: usize,
     count: usize,
+    /// Its test's index in the video, from 0.
+    test: usize,
     section: Section,
 }
 
@@ -302,6 +307,10 @@ pub fn make(
         })
         .collect();
     write(&captions, encode::vtt(&cues).as_bytes())?;
+    let timeline_file = options.out.join("demo.json");
+    let timed = timed(duration, &scenes, &parts, &groups, &lines);
+    let json = serde_json::to_string_pretty(&timed).map_err(|err| err.to_string())?;
+    write(&timeline_file, format!("{json}\n").as_bytes())?;
 
     let started = Instant::now();
     let wav = options.out.join(".demo-narration.wav");
@@ -314,6 +323,7 @@ pub fn make(
         video,
         captions,
         poster,
+        timeline: timeline_file,
         duration,
         tests: tests.len(),
         steps: tests.iter().map(|test| test.steps.len()).sum(),
@@ -407,6 +417,119 @@ fn say(
     }
     lines.retain(|line| !line.text.is_empty());
     (lines, written)
+}
+
+/// `demo.json`: when each section and step plays, from the timeline the video is drawn
+/// from, so a page can follow the video (mark the step playing, seek to one). Times are
+/// seconds from the video's start, to the millisecond.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Timed {
+    pub schema_version: u32,
+    /// The video's length.
+    pub duration: f64,
+    pub tests: Vec<TimedTest>,
+    pub sections: Vec<TimedSection>,
+    pub steps: Vec<TimedStep>,
+}
+
+/// A test: from its card (with two tests or more) to its last step's end.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct TimedTest {
+    /// Its heading, as its card says it.
+    pub heading: String,
+    pub start: f64,
+    pub end: f64,
+}
+
+/// A section: a `test.step`, or a run of untitled steps.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct TimedSection {
+    /// Its test's index in the video, from 0.
+    pub test: usize,
+    /// Its heading (the guide's, else the `test.step` title); `None` for an untitled run.
+    pub title: Option<String>,
+    /// From the start of its first step's scene to the end of its last one's.
+    pub start: f64,
+    pub end: f64,
+    /// The line said (silent: captioned) over the whole section, when there is one; at
+    /// the steady pace, only a one-step section's.
+    pub line: Option<String>,
+}
+
+/// A step's scene.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct TimedStep {
+    /// Its number in the guide's `steps.json`: 1 for the first step, counted across tests.
+    pub number: usize,
+    pub test: usize,
+    /// Its section's index in `sections`.
+    pub section: usize,
+    pub start: f64,
+    pub end: f64,
+    /// The sentence the caption bar shows.
+    pub caption: String,
+}
+
+/// The sections' and steps' times, from the scenes the video is drawn from.
+fn timed(
+    duration: f64,
+    scenes: &[Scene],
+    parts: &[Part],
+    groups: &[Group],
+    lines: &[Line],
+) -> Timed {
+    let ms = |seconds: f64| (seconds * 1000.0).round() / 1000.0;
+    let end = |scene: &Scene| ms(scene.start + scene.duration);
+    let mut steps = Vec::new();
+    let mut tests: Vec<TimedTest> = Vec::new();
+    let sections = groups
+        .iter()
+        .enumerate()
+        .map(|(index, group)| {
+            let span = group.first..group.first + group.count;
+            if tests.len() == group.test {
+                let card = group
+                    .first
+                    .checked_sub(1)
+                    .filter(|&card| matches!(parts[card].look, Look::Test { .. }));
+                tests.push(TimedTest {
+                    heading: group.section.test.clone(),
+                    start: ms(scenes[card.unwrap_or(group.first)].start),
+                    end: 0.0,
+                });
+            }
+            if let Some(test) = tests.last_mut() {
+                test.end = end(&scenes[span.end - 1]);
+            }
+            for (k, part) in span.clone().enumerate() {
+                steps.push(TimedStep {
+                    number: group.section.key + k,
+                    test: group.test,
+                    section: index,
+                    start: ms(scenes[part].start),
+                    end: end(&scenes[part]),
+                    caption: parts[part].text.clone(),
+                });
+            }
+            TimedSection {
+                test: group.test,
+                title: group.section.heading.clone(),
+                start: ms(scenes[span.start].start),
+                end: end(&scenes[span.end - 1]),
+                line: lines
+                    .iter()
+                    .find(|line| line.first == group.first && line.count == group.count)
+                    .map(|line| line.text.clone()),
+            }
+        })
+        .collect();
+    Timed {
+        schema_version: 1,
+        duration: ms(duration),
+        tests,
+        sections,
+        steps,
+    }
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -562,6 +685,7 @@ fn plan(
             .map(|(start, count, titled)| Group {
                 first: first_part + start,
                 count,
+                test: t,
                 section: Section {
                     key: number + start + 1,
                     test: heading.clone(),

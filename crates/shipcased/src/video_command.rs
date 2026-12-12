@@ -1,6 +1,6 @@
-//! `shipcased video`: traces in, `demo.mp4`, `demo.vtt` and `poster.jpg` out, narrated
-//! through ElevenLabs when `ELEVENLABS_API_KEY` is set. With a guide folder and a model key,
-//! the model writes the brisk video's spoken lines (`spoken.rs`).
+//! `shipcased video`: traces in, `demo.mp4`, `demo.vtt`, `demo.json` and `poster.jpg` out,
+//! narrated through ElevenLabs when `ELEVENLABS_API_KEY` is set. With a guide folder and a
+//! model key, the model writes the brisk video's spoken lines (`spoken.rs`).
 
 use std::cell::RefCell;
 use std::env;
@@ -33,7 +33,8 @@ pub struct VideoArgs {
     #[arg(long, value_name = "PATH")]
     pub trace: PathBuf,
 
-    /// Where to write demo.mp4, demo.vtt and poster.jpg. Created if missing.
+    /// Where to write demo.mp4, demo.vtt, demo.json (when each section and step plays) and
+    /// poster.jpg. Created if missing.
     #[arg(long, value_name = "DIR")]
     pub out: PathBuf,
 
@@ -168,8 +169,9 @@ pub fn run(args: &VideoArgs) -> Result<(), String> {
         made.video.display()
     );
     println!(
-        "Captions: {}. Poster: {}.",
+        "Captions: {}. Timeline: {}. Poster: {}.",
         made.captions.display(),
+        made.timeline.display(),
         made.poster.display()
     );
     if made.guide_text {

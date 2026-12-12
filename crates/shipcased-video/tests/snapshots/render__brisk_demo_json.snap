@@ -1,0 +1,64 @@
+---
+source: crates/shipcased-video/tests/render.rs
+expression: written
+---
+{
+  "schema_version": 1,
+  "duration": 7.9,
+  "tests": [
+    {
+      "heading": "Filter to see only unpaid invoices",
+      "start": 1.6,
+      "end": 6.4
+    }
+  ],
+  "sections": [
+    {
+      "test": 0,
+      "title": "Open the invoices page",
+      "start": 1.6,
+      "end": 2.733,
+      "line": "Open the invoices page"
+    },
+    {
+      "test": 0,
+      "title": "Show only unpaid invoices",
+      "start": 2.733,
+      "end": 4.533,
+      "line": "Show only unpaid invoices"
+    },
+    {
+      "test": 0,
+      "title": "Search for a customer",
+      "start": 4.533,
+      "end": 6.4,
+      "line": "Search for a customer"
+    }
+  ],
+  "steps": [
+    {
+      "number": 1,
+      "test": 0,
+      "section": 0,
+      "start": 1.6,
+      "end": 2.733,
+      "caption": "Open the app."
+    },
+    {
+      "number": 2,
+      "test": 0,
+      "section": 1,
+      "start": 2.733,
+      "end": 4.533,
+      "caption": "Click the Unpaid tab."
+    },
+    {
+      "number": 3,
+      "test": 0,
+      "section": 2,
+      "start": 4.533,
+      "end": 6.4,
+      "caption": "Type “orbit” in the Search customer field, then press Enter."
+    }
+  ]
+}
