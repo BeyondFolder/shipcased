@@ -627,12 +627,17 @@ mod tests {
         insta::assert_snapshot!("canned_guide_md", read(&out.path().join("guide.md")));
         assert_eq!(
             read(&out.path().join("release-note.md")),
-            "## Invoices you can close\n\n\
-             What changed since v0.1.0:\n\n\
-             - Mark an invoice as paid from the list, in one click. Walkthrough in the guide: \
-             “Create, send and close an invoice”.\n\
-             - The invoice list keeps working as before. No walkthrough in the guide yet.\n\n\
-             How to use it, step by step with screenshots: [the usage guide](guide.html).\n"
+            format!(
+                "## Invoices you can close\n\n\
+                 What changed since v0.1.0:\n\n\
+                 - Mark an invoice as paid from the list, in one click. Walkthrough in the guide: \
+                 “Create, send and close an invoice”. (commit {})\n\
+                 - The invoice list keeps working as before. No walkthrough in the guide yet. \
+                 (commit {})\n\n\
+                 How to use it, step by step with screenshots: [the usage guide](guide.html).\n",
+                short(&project.feature),
+                short(&project.tidy),
+            )
         );
         let steps = json_file(&out.path().join("steps.json"));
         assert_eq!(steps["model"], "anthropic/canned");
@@ -846,9 +851,16 @@ mod tests {
                 },
             ])
         );
-        assert!(read(&out.path().join("release-note.md")).contains(
-            "- Unpaid invoices at a glance. Walkthrough in the guide: “Find unpaid invoices”.\n"
-        ));
+        // Each item names its commits, short, in the order cited.
+        assert!(read(&out.path().join("release-note.md")).contains(&format!(
+            "- Mark an invoice as paid. Walkthrough in the guide: “Create, send and close an \
+                 invoice”. (commit {})\n\
+                 - Unpaid invoices at a glance. Walkthrough in the guide: “Find unpaid invoices”. \
+                 (commits {}, {})\n",
+            short(&project.feature),
+            short(&project.tidy),
+            short(&project.feature),
+        )));
     }
 
     #[test]
@@ -1027,6 +1039,11 @@ mod tests {
         let changes = json_file(&out.path().join("changes.json"));
         assert_eq!(changes["range"], Value::Null);
         assert_eq!(changes["items"][0]["commits"], json!([]));
+        // With no commits read, the item names none.
+        assert!(read(&out.path().join("release-note.md")).contains(
+            "- Mark an invoice as paid. Walkthrough in the guide: “Create, send and close an \
+             invoice”.\n"
+        ));
     }
 
     #[test]

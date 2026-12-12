@@ -15,7 +15,7 @@ use crate::guide::Guide;
 const MAX_SUMMARY: usize = 600;
 
 /// The release note a model wrote: its title, then one line per change, each naming the
-/// guide's tests that show it, or saying no test does.
+/// guide's tests that show it, or saying no test does, and the commits it comes from.
 pub fn written(
     title: &str,
     items: &[Item],
@@ -48,7 +48,12 @@ pub fn written(
             [one] => format!("Walkthrough in the guide: {one}."),
             more => format!("Walkthroughs in the guide: {}.", more.join(", ")),
         };
-        let _ = writeln!(out, "- {} {walkthrough}", item.text);
+        let _ = writeln!(
+            out,
+            "- {} {walkthrough}{}",
+            item.text,
+            commits(&item.commits)
+        );
     }
     let _ = writeln!(out, "\n{}", pointer(link));
     out
@@ -69,6 +74,18 @@ pub fn plain(guide: &Guide, context: &Context, link: &str) -> String {
     }
     let _ = writeln!(out, "\n{}", pointer(link));
     out
+}
+
+/// The commits an item cites, as git shows them short: " (commit 1a2b3c4)", " (commits
+/// 1a2b3c4, 5d6e7f8)", or nothing when no commits were read. Bare, so GitHub links them in a
+/// comment.
+fn commits(shas: &[String]) -> String {
+    let short: Vec<&str> = shas.iter().map(|sha| &sha[..sha.len().min(7)]).collect();
+    match short.as_slice() {
+        [] => String::new(),
+        [one] => format!(" (commit {one})"),
+        more => format!(" (commits {})", more.join(", ")),
+    }
 }
 
 fn pointer(link: &str) -> String {

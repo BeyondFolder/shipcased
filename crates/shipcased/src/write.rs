@@ -50,8 +50,8 @@ Leave out localhost addresses when you can say \"Open the app\" or name the page
 \"you should see\" lines: the guide shows them under the step.
 
 Also write:
-- title: what the reader can do, in a few words, sentence case (\"Create an invoice and \
-mark it as paid\"). No product name unless the pull request uses one.
+- title: what the reader can do across the whole guide, in a few words, sentence case \
+(\"Book a room and invite guests\"). No product name unless the pull request uses one.
 - intro: one paragraph of 2 to 4 sentences: what the feature is for and who it helps, from \
 the pull request and commits when they say; otherwise from the steps. Don't promise \
 anything the steps don't show, and don't describe how it was built.
@@ -509,6 +509,20 @@ fn one_line(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::guide::GuideTest;
+
+    /// A model copies an example that fits the run: with the demo app's first test name as
+    /// the title's example, it titled the demo's two-test guide after its first test. So the
+    /// examples in the instructions are from no app the guides are made of.
+    #[test]
+    fn the_instructions_quote_none_of_the_demo_apps_test_names() {
+        let instructions = [SYSTEM, crate::spoken::SYSTEM].concat().to_lowercase();
+        for name in [
+            "create an invoice and mark it as paid",
+            "filter to see only unpaid invoices",
+        ] {
+            assert!(!instructions.contains(name), "{name}");
+        }
+    }
 
     #[test]
     fn a_script_step_keeps_its_recorded_sentence() {
