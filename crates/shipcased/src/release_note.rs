@@ -1,26 +1,57 @@
 //! `release-note.md`: what changed, for the people who use the app, with a pointer to the
-//! guide. A model writes it when there is one; otherwise it is put together from the pull
-//! request's title and description and the tests' names.
+//! guide. A model writes it from the code changes; with `--no-model` (or when the model's
+//! answer can't be used) it is put together from the pull request's title and description
+//! and the tests' names.
 
 use std::fmt::Write as _;
 
 use shipcased_trace::escape_markdown;
 
+use crate::changes::{Item, Range, Since};
 use crate::context::{Context, first_chars};
 use crate::guide::Guide;
-use crate::write::Answer;
 
 /// Characters of the pull request's description kept in a release note without a model.
 const MAX_SUMMARY: usize = 600;
 
-/// The release note a model wrote.
-pub fn written(answer: &Answer, link: &str) -> String {
-    format!(
-        "## {}\n\n{}\n\n{}\n",
-        answer.release_title,
-        answer.release_body.trim(),
-        pointer(link)
-    )
+/// The release note a model wrote: its title, then one line per change, each naming the
+/// guide's tests that show it, or saying no test does.
+pub fn written(
+    title: &str,
+    items: &[Item],
+    guide: &Guide,
+    range: Option<&Range>,
+    link: &str,
+) -> String {
+    let mut out = format!("## {title}\n\n");
+    match range.filter(|range| range.from != Since::PullRequest) {
+        Some(range) => {
+            let _ = writeln!(
+                out,
+                "What changed since {}:\n",
+                escape_markdown(&range.since)
+            );
+        }
+        None => out.push_str("What changed:\n\n"),
+    }
+    if items.is_empty() {
+        out.push_str("- Nothing that changes what users see or do.\n");
+    }
+    for item in items {
+        let headings: Vec<String> = item
+            .tests
+            .iter()
+            .map(|&n| format!("“{}”", escape_markdown(&guide.tests[n - 1].heading)))
+            .collect();
+        let walkthrough = match headings.as_slice() {
+            [] => "No walkthrough in the guide yet.".to_owned(),
+            [one] => format!("Walkthrough in the guide: {one}."),
+            more => format!("Walkthroughs in the guide: {}.", more.join(", ")),
+        };
+        let _ = writeln!(out, "- {} {walkthrough}", item.text);
+    }
+    let _ = writeln!(out, "\n{}", pointer(link));
+    out
 }
 
 /// The release note without a model: the pull request's title (or the guide's), the first

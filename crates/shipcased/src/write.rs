@@ -1,5 +1,5 @@
 //! A model rewrites the guide for people who didn't build the feature, and writes the
-//! release note (`docs/architecture.md`, "Model-written text").
+//! release note from the code changes (`docs/architecture.md`, "Model-written text").
 //!
 //! The recorded steps stay the ground truth, and that is checked, not asked for. The model
 //! returns text keyed by step number (and section, and test). An answer that doesn't list
@@ -12,6 +12,9 @@
 //! recording doesn't hold (in the title, intro, headings or release note) throws the whole
 //! answer away; in a step sentence, that sentence keeps its recorded one. So text in the
 //! pull request or commits can't make the guide or the pull request comment carry a link.
+//!
+//! The release note is a list of items, one per user-visible change, each citing the commits
+//! it is based on and the tests that show it; [`crate::changes::ground`] checks those.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -19,9 +22,11 @@ use std::fmt::Write as _;
 use serde_json::{Value, json};
 use shipcased_trace::{ActionKind, escape_markdown};
 
-use crate::context::Context;
+use assertrust_judge::{Ask, Usage};
+
+use crate::changes::Range;
+use crate::context::{Context, cut};
 use crate::guide::{Guide, GuideStep};
-use crate::model::Writer;
 
 /// What the model is told about its job.
 pub const SYSTEM: &str = "\
@@ -51,10 +56,17 @@ mark it as paid\"). No product name unless the pull request uses one.
 the pull request and commits when they say; otherwise from the steps. Don't promise \
 anything the steps don't show, and don't describe how it was built.
 - one heading per test and per section listed, a few words each, sentence case.
-- release_note: for the people who use the app, not developers. title: a few words. body: \
-2 to 4 short sentences or a short bullet list in Markdown, plain words, what changed and \
-why it helps. No headings, links, code, file names, commit hashes or internal details. \
-Don't claim numbers, speed-ups or results nobody measured.
+- release_note: what shipped in the code changes listed (the commits since the last \
+release, or the pull request's), for the people who use the app, not developers. title: a \
+few words. items: one per change a user can see or use, grouping the commits that make it; \
+leave out what users can't see (refactoring, tests, CI, developer docs, dependency updates) \
+unless it changes what they get. Each item's text: one or two short sentences in plain \
+words, what they can do now and why it helps. No headings, links, code, file names, commit \
+hashes or internal details. Don't claim numbers, speed-ups or results nobody measured. \
+commits: the hashes, as listed, of the commits the item is based on: at least one when \
+commits are listed, none when none are. tests: the numbers of the recorded tests that show \
+the change in use, or none. A test of something these changes didn't touch is linked to no \
+item: it stays in the guide, but isn't announced as new.
 
 Write in the language of the pull request, or English when there is none. Reply with JSON \
 matching the schema.";
@@ -82,8 +94,23 @@ pub fn schema() -> Value {
             "steps": keyed("step", "text"),
             "release_note": {
                 "type": "object",
-                "properties": { "title": { "type": "string" }, "body": { "type": "string" } },
-                "required": ["title", "body"],
+                "properties": {
+                    "title": { "type": "string" },
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "text": { "type": "string" },
+                                "commits": { "type": "array", "items": { "type": "string" } },
+                                "tests": { "type": "array", "items": { "type": "integer" } },
+                            },
+                            "required": ["text", "commits", "tests"],
+                            "additionalProperties": false,
+                        },
+                    },
+                },
+                "required": ["title", "items"],
                 "additionalProperties": false,
             },
         },
@@ -104,13 +131,24 @@ pub struct Answer {
     /// One sentence per step, in order.
     pub steps: Vec<String>,
     pub release_title: String,
-    pub release_body: String,
+    /// The release note's items as written; [`crate::changes::ground`] checks them.
+    pub items: Vec<Proposed>,
 }
 
-/// Asks `writer` and checks its answer against the guide.
-pub fn ask(writer: &dyn Writer, guide: &Guide, context: &Context) -> Result<Answer, String> {
-    let text = writer.write(SYSTEM, &prompt(guide, context), &schema())?;
-    parse(&text, guide)
+/// A release-note item as the model wrote it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Proposed {
+    pub text: String,
+    /// Commit hashes, as cited.
+    pub commits: Vec<String>,
+    /// Test numbers.
+    pub tests: Vec<u64>,
+}
+
+/// Asks `model` and checks its answer against the guide. Also returns what asking cost.
+pub fn ask(model: &dyn Ask, guide: &Guide, context: &Context) -> Result<(Answer, Usage), String> {
+    let reply = model.ask(SYSTEM, &prompt(guide, context), &schema())?;
+    Ok((parse(&reply.json, guide)?, reply.usage))
 }
 
 /// The sections a model heads: those with `test.step` titles, by their first step.
@@ -141,22 +179,12 @@ pub fn prompt(guide: &Guide, context: &Context) -> String {
             let _ = writeln!(out, "{}\n", body.trim());
         }
     }
-    if !context.commits.is_empty() {
-        let range = context.range.as_deref().unwrap_or_default();
-        let _ = writeln!(out, "# Commits ({range}), oldest first\n");
-        for (sha, message) in &context.commits {
-            let _ = writeln!(out, "## {sha}\n{message}\n");
-        }
-    }
-    if !context.files.is_empty() {
-        out.push_str("# Changed files\n\n");
-        for file in &context.files {
-            let _ = writeln!(out, "- {file}");
-        }
-        out.push('\n');
-    }
-    for line in &context.cut {
-        let _ = writeln!(out, "({line})");
+    match &context.range {
+        Some(range) => code_changes(&mut out, range),
+        None => out.push_str(
+            "# Code changes\n\nNone were read: cite no commits, and write the release note \
+             from the pull request and the recorded tests.\n\n",
+        ),
     }
 
     let _ = writeln!(out, "# The recorded guide: {}\n", guide.title);
@@ -195,16 +223,86 @@ pub fn prompt(guide: &Guide, context: &Context) -> String {
     out
 }
 
+/// Commits and merges listed for the model, newest kept, and characters of each message.
+const MAX_COMMITS: usize = 150;
+const MAX_MESSAGE: usize = 600;
+/// Changed files listed with their line counts.
+const MAX_FILES: usize = 300;
+
+/// The range's commits, files and patches, for the prompt.
+fn code_changes(out: &mut String, range: &Range) {
+    let _ = writeln!(
+        out,
+        "# Code changes: {} ({}...{})\n",
+        range.label(),
+        &range.base[..7.min(range.base.len())],
+        &range.head[..7.min(range.head.len())]
+    );
+    for (title, commits) in [
+        ("Commits, oldest first", &range.commits),
+        ("Merge commits", &range.merges),
+    ] {
+        if commits.is_empty() {
+            continue;
+        }
+        let _ = writeln!(out, "## {title}\n");
+        let skip = commits.len().saturating_sub(MAX_COMMITS);
+        if skip > 0 {
+            let _ = writeln!(out, "({skip} older ones left out)\n");
+        }
+        for commit in &commits[skip..] {
+            let message = cut(commit.message.trim(), MAX_MESSAGE);
+            let _ = writeln!(out, "### {}\n{message}\n", commit.short_sha());
+        }
+    }
+    if range.commits.is_empty() && range.merges.is_empty() {
+        out.push_str("No commits: cite none.\n\n");
+    }
+    if !range.files.is_empty() {
+        out.push_str("## Changed files\n\n");
+        for file in range.files.iter().take(MAX_FILES) {
+            let lines = if file.binary {
+                "binary".to_owned()
+            } else {
+                format!("+{} -{}", file.added, file.deleted)
+            };
+            let _ = writeln!(
+                out,
+                "- {} {} ({}, {lines})",
+                file.change.status.letter(),
+                file.change.path(),
+                file.change.kind.as_str()
+            );
+        }
+        if range.files.len() > MAX_FILES {
+            let _ = writeln!(out, "- … and {} more", range.files.len() - MAX_FILES);
+        }
+        out.push('\n');
+    }
+    if !range.patches.is_empty() {
+        out.push_str("## Patches\n\n");
+        if range.files.iter().any(|file| file.patch != "sent") {
+            out.push_str("Some files' patches are left out or cut for size.\n\n");
+        }
+        for (path, patch) in &range.patches {
+            let fence = "`".repeat(longest_run(patch, '`').max(2) + 1);
+            let _ = writeln!(out, "{path}:\n{fence}diff\n{}\n{fence}\n", patch.trim_end());
+        }
+    }
+}
+
+/// The longest run of `c` in `text`.
+fn longest_run(text: &str, c: char) -> usize {
+    let (mut longest, mut run) = (0, 0);
+    for ch in text.chars() {
+        run = if ch == c { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    longest
+}
+
 /// Reads an answer and checks it lists exactly the guide's tests, sections and steps.
-pub fn parse(text: &str, guide: &Guide) -> Result<Answer, String> {
-    let text = text.trim();
-    // A model without structured outputs may wrap the JSON in a code fence.
-    let json = match (text.find('{'), text.rfind('}')) {
-        (Some(start), Some(end)) if start < end => &text[start..=end],
-        _ => text,
-    };
-    let value: Value =
-        serde_json::from_str(json).map_err(|_| "the answer isn't the JSON asked for".to_owned())?;
+pub fn parse(value: &Value, guide: &Guide) -> Result<Answer, String> {
     let field = |value: &Value, name: &str| -> Result<String, String> {
         let text = value[name].as_str().map(str::trim).unwrap_or_default();
         if text.is_empty() {
@@ -248,6 +346,19 @@ pub fn parse(text: &str, guide: &Guide) -> Result<Answer, String> {
         steps(guide).map(|step| step.number).collect(),
     )?;
     let note = &value["release_note"];
+    let items = note["items"]
+        .as_array()
+        .ok_or("the answer's release note has no items")?
+        .iter()
+        .map(|item| Proposed {
+            text: item["text"].as_str().unwrap_or_default().to_owned(),
+            commits: strings(&item["commits"]),
+            tests: item["tests"]
+                .as_array()
+                .map(|tests| tests.iter().filter_map(Value::as_u64).collect())
+                .unwrap_or_default(),
+        })
+        .collect();
     let prose = |name: &str, text: String| -> Result<String, String> {
         match markup(&text) {
             Some(what) => Err(format!("the answer's {name} has {what}")),
@@ -263,18 +374,30 @@ pub fn parse(text: &str, guide: &Guide) -> Result<Answer, String> {
         .map(|(n, text)| Ok((n as usize, prose("section headings", one_line(&text))?)))
         .collect::<Result<_, String>>()?;
     Ok(Answer {
-        title: prose("title", one_line(&field(&value, "title")?))?,
-        intro: prose("intro", field(&value, "intro")?)?,
+        title: prose("title", one_line(&field(value, "title")?))?,
+        intro: prose("intro", field(value, "intro")?)?,
         tests,
         sections,
         steps: step_texts.into_iter().map(|(_, text)| text).collect(),
         release_title: prose("release note", one_line(&field(note, "title")?))?,
-        release_body: prose("release note", field(note, "body")?)?,
+        items,
     })
 }
 
+fn strings(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// What in `text` isn't plain prose: a link or address, an image, HTML or an @mention.
-fn markup(text: &str) -> Option<&'static str> {
+pub(crate) fn markup(text: &str) -> Option<&'static str> {
     let lower = text.to_lowercase();
     if lower.contains("://") || lower.contains("www.") || lower.contains("mailto:") {
         Some("an address")

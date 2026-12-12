@@ -169,13 +169,27 @@ fn missing_or_empty_input_is_a_tool_error() {
     let out = out.to_str().unwrap();
 
     let missing = dir.path().join("nope.zip");
-    let run = shipcased(&["guide", "--trace", missing.to_str().unwrap(), "--out", out]);
+    let run = shipcased(&[
+        "guide",
+        "--no-model",
+        "--trace",
+        missing.to_str().unwrap(),
+        "--out",
+        out,
+    ]);
     assert_eq!(run.code, 2);
     assert!(run.stderr.contains("no such file"), "{run:#?}");
 
     let empty = dir.path().join("test-results");
     fs::create_dir(&empty).unwrap();
-    let run = shipcased(&["guide", "--trace", empty.to_str().unwrap(), "--out", out]);
+    let run = shipcased(&[
+        "guide",
+        "--no-model",
+        "--trace",
+        empty.to_str().unwrap(),
+        "--out",
+        out,
+    ]);
     assert_eq!(run.code, 2);
     assert!(run.stderr.contains("no trace zips"), "{run:#?}");
 
@@ -183,6 +197,7 @@ fn missing_or_empty_input_is_a_tool_error() {
     fs::write(&not_a_zip, "hello").unwrap();
     let run = shipcased(&[
         "guide",
+        "--no-model",
         "--trace",
         not_a_zip.to_str().unwrap(),
         "--out",
@@ -249,6 +264,7 @@ fn a_failed_test_is_left_out_and_only_the_last_retry_counts() {
     fs::remove_dir_all(results.join("create-chromium-retry1")).unwrap();
     let run = shipcased(&[
         "guide",
+        "--no-model",
         "--trace",
         results.to_str().unwrap(),
         "--out",
@@ -346,6 +362,7 @@ fn a_base_url_replaces_the_recorded_origin_in_the_text_only() {
     let out = tempfile::tempdir().unwrap();
     let run = shipcased(&[
         "guide",
+        "--no-model",
         "--trace",
         create_invoice_trace().to_str().unwrap(),
         "--out",

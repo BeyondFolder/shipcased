@@ -1,43 +1,33 @@
 //! What the change is, besides the trace: the pull request's title and description, and
-//! the commits and files of its range (read with assertrust-git). The model writes from it;
-//! without a model, the release note uses the pull request's title and description.
+//! the code changes of the range (`changes.rs`). The model writes from it; without a model,
+//! the release note uses the pull request's title and description, and git isn't read.
 
 use std::fs;
 use std::path::Path;
 
-use assertrust_git::{Classifier, Mode, Repo};
+use assertrust_git::Repo;
 use serde_json::Value;
 
+use crate::changes::{Range, Since};
 use crate::cli::GuideArgs;
 
-/// Commits and files listed for the model, at most. A pull request rarely has more; past
-/// that, the subjects add little.
-const MAX_COMMITS: usize = 40;
-const MAX_FILES: usize = 80;
-/// Characters of the description and of each commit message passed on.
+/// Characters of the description passed on.
 const MAX_BODY: usize = 6_000;
-const MAX_MESSAGE: usize = 800;
 
 #[derive(Debug, Default)]
 pub struct Context {
     pub pr_title: Option<String>,
     pub pr_body: Option<String>,
-    /// `base...head`, when commits were read.
-    pub range: Option<String>,
-    /// Short SHA and message, oldest first.
-    pub commits: Vec<(String, String)>,
-    /// `M src/app.js (source)`.
-    pub files: Vec<String>,
-    /// How many commits and files were left out for size.
-    pub cut: Vec<String>,
+    /// The code changes, when they were read.
+    pub range: Option<Range>,
 }
 
 impl Context {
     /// From the flags, then the GitHub Actions event at `event_path` for what the flags
-    /// leave out. The commits are read only `for_model`: nothing else uses them. A flag that
-    /// can't be honoured (an unreadable file, a revision git doesn't know) is an error; a
-    /// range from the event that can't be read is only a warning, since a shallow checkout
-    /// doesn't have the base commit.
+    /// leave out. The code changes are read only `for_model`: nothing else uses them. A flag
+    /// that can't be honoured (an unreadable file, a revision git doesn't know) is an error;
+    /// a range found on its own (the event's, the last tag's) that can't be read is a
+    /// warning, since a shallow checkout lacks the commits.
     pub fn gather(
         args: &GuideArgs,
         event_path: Option<&Path>,
@@ -66,74 +56,65 @@ impl Context {
             pr_body: pr_body.map(|body| cut(&body, MAX_BODY)),
             ..Self::default()
         };
+        if !for_model {
+            return Ok(context);
+        }
 
         let sha = |side: &str| {
             pr.and_then(|pr| pr[side]["sha"].as_str())
                 .map(str::to_owned)
         };
-        if !for_model {
-            return Ok(context);
-        }
-        match (&args.base, sha("base"), sha("head")) {
-            (Some(base), _, _) => context.read_range(repo, base, &args.head)?,
-            (None, Some(base), Some(head)) => {
-                if let Err(err) = context.read_range(repo, &base, &head) {
-                    warnings.push(format!(
+        let head = args.head.as_deref().unwrap_or("HEAD");
+        let found = match (&args.since, sha("base"), sha("head")) {
+            (Some(since), _, _) => Ok(Range::read(repo, since, Since::Flag, head)?),
+            (None, Some(base), Some(pr_head)) => {
+                let head = args.head.clone().unwrap_or(pr_head);
+                Range::read(repo, &base, Since::PullRequest, &head).map_err(|err| {
+                    format!(
                         "couldn't read the pull request's commits ({err}); check out with \
-                         `fetch-depth: 0` to give them to the model"
-                    ));
-                }
+                         `fetch-depth: 0` to give the model the code changes"
+                    )
+                })
             }
-            _ => {}
+            _ => match last_release(repo, head) {
+                Ok(Some(tag)) => Range::read(repo, &tag, Since::Tag, head)
+                    .map_err(|err| format!("couldn't read the commits since {tag} ({err})")),
+                Ok(None) => Err(format!(
+                    "no tag is reachable from {head} and this isn't a pull request, so the \
+                     model wasn't given the code changes: the release note comes from the \
+                     tests and the pull request text only. Pass --since <tag or commit>, or \
+                     fetch the history and tags (`fetch-depth: 0`)"
+                )),
+                Err(err) => Err(format!(
+                    "couldn't look for the last release ({err}), so the model wasn't given \
+                     the code changes"
+                )),
+            },
+        };
+        match found {
+            Ok(range) => {
+                warnings.extend(range.left_out());
+                context.range = Some(range);
+            }
+            Err(warning) => warnings.push(warning),
         }
         Ok(context)
     }
+}
 
-    fn read_range(&mut self, dir: &Path, base: &str, head: &str) -> Result<(), String> {
-        let repo = Repo::open(dir).map_err(|err| err.to_string())?;
-        let range = format!("{base}...{head}");
-        let analysis = repo
-            .analyze(&Mode::Range(range.clone()), &Classifier::default())
-            .map_err(|err| err.to_string())?;
-        let commits: Vec<_> = analysis.steps.iter().map(|step| &step.commit).collect();
-        if commits.len() > MAX_COMMITS {
-            self.cut.push(format!(
-                "{} older commits left out",
-                commits.len() - MAX_COMMITS
-            ));
-        }
-        self.commits = commits
-            .iter()
-            .skip(commits.len().saturating_sub(MAX_COMMITS))
-            .map(|commit| {
-                (
-                    commit.short_sha().to_owned(),
-                    cut(commit.message.trim(), MAX_MESSAGE),
-                )
-            })
-            .collect();
-        let files = analysis.net.map(|net| net.files).unwrap_or_default();
-        if files.len() > MAX_FILES {
-            self.cut.push(format!(
-                "{} more changed files left out",
-                files.len() - MAX_FILES
-            ));
-        }
-        self.files = files
-            .iter()
-            .take(MAX_FILES)
-            .map(|file| {
-                format!(
-                    "{} {} ({})",
-                    file.status.letter(),
-                    file.path(),
-                    file.kind.as_str()
-                )
-            })
-            .collect();
-        self.range = Some(range);
-        Ok(())
+/// The newest tag reachable from `head`, as `git describe --tags --abbrev=0` finds it: the
+/// last release. A tag on `head` itself is the release being made, so then the one before.
+fn last_release(dir: &Path, head: &str) -> Result<Option<String>, String> {
+    let repo = Repo::open(dir).map_err(|err| err.to_string())?;
+    let head = repo.resolve(head).map_err(|err| err.to_string())?;
+    let Some(tag) = repo.latest_tag(&head).map_err(|err| err.to_string())? else {
+        return Ok(None);
+    };
+    if repo.resolve(&tag).map_err(|err| err.to_string())? != head {
+        return Ok(Some(tag));
     }
+    // No parent (a first commit): no release before it.
+    Ok(repo.latest_tag(&format!("{head}^")).unwrap_or(None))
 }
 
 fn read_event(path: &Path) -> Option<Value> {
@@ -142,7 +123,7 @@ fn read_event(path: &Path) -> Option<Value> {
 }
 
 /// `text`, cut to `max` characters with a mark where it was cut.
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     match first_chars(text, max) {
         Some(kept) => format!("{kept}\n[… cut for size]"),
         None => text.to_owned(),

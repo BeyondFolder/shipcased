@@ -111,6 +111,13 @@ pub struct Step {
     /// finds the first one blank tries the next.
     #[serde(skip)]
     pub frames: Vec<usize>,
+    /// The last frame recorded before the step's input: the page as the user acts.
+    #[serde(skip)]
+    pub frame_before: Option<usize>,
+    /// The last frame recorded after the step's input and before the user's next step
+    /// starts: the page as this step left it. `None` when no frame falls in between.
+    #[serde(skip)]
+    pub frame_after: Option<usize>,
 }
 
 /// The user's steps in a run, in order. `base_url` replaces the origin of the addresses
@@ -188,7 +195,8 @@ fn step(
         ),
     };
 
-    let frames = pick_frames(run, action, kind.shown_before(), next);
+    let (frame_before, frame_after) = around(run, action, next);
+    let frames = pick_frames(run, action, kind.shown_before(), frame_before, frame_after);
     let highlight = match (kind, action.point, action.bbox) {
         (ActionKind::Navigate | ActionKind::GoBack, _, _) => Highlight::None,
         (_, Some(_), _) if kind.shown_before() => Highlight::Click,
@@ -216,22 +224,14 @@ fn step(
         expectations: Vec::new(),
         error: action.error.clone(),
         frames,
+        frame_before,
+        frame_after,
     }
 }
 
-/// The frames that show a step, best first (`docs/architecture.md`, "Which frame shows a
-/// step"). `before` is the last frame recorded before the step's input. `after` is the
-/// last one recorded after it and before the user's next step starts: the page as this
-/// step left it, before the next one touched it. Not the first frame after the step: that
-/// one often shows only part of it (the field focused, still empty). When there is no
-/// frame in between, the step falls back to `before`, never to a later frame that already
-/// shows the next steps.
-fn pick_frames(
-    run: &Run,
-    action: &Action,
-    shown_before: bool,
-    next: Option<&Action>,
-) -> Vec<usize> {
+/// The frames around a step's input: the last one recorded before it, and the last one
+/// recorded after it and before the user's next step (any kind, same context) starts.
+fn around(run: &Run, action: &Action, next: Option<&Action>) -> (Option<usize>, Option<usize>) {
     let in_context = |frame: &crate::Frame| frame.context == action.context;
     let before = run
         .frames
@@ -250,8 +250,26 @@ fn pick_frames(
                 && next.is_none_or(|next| frame.timestamp < next.start)
         })
         .map(|(i, _)| i)
-        .next_back()
-        .or(before);
+        .next_back();
+    (before, after)
+}
+
+/// The frames that show a step, best first (`docs/architecture.md`, "Which frame shows a
+/// step"). `before` is the last frame recorded before the step's input. `after` is the
+/// last one recorded after it and before the user's next step starts: the page as this
+/// step left it, before the next one touched it. Not the first frame after the step: that
+/// one often shows only part of it (the field focused, still empty). When there is no
+/// frame in between, the step falls back to `before`, never to a later frame that already
+/// shows the next steps.
+fn pick_frames(
+    run: &Run,
+    action: &Action,
+    shown_before: bool,
+    before: Option<usize>,
+    after: Option<usize>,
+) -> Vec<usize> {
+    let in_context = |frame: &crate::Frame| frame.context == action.context;
+    let after = after.or(before);
     let mut frames: Vec<usize> = if shown_before {
         [before, after]
     } else {

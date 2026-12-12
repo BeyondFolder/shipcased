@@ -39,6 +39,8 @@ pub fn create_invoice_trace() -> PathBuf {
 /// event never reaches a test.
 const ENV: &[&str] = &[
     "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
     "ANTHROPIC_BASE_URL",
     "SHIPCASED_MODEL",
     "GITHUB_EVENT_PATH",
@@ -52,7 +54,9 @@ pub fn shipcased(args: &[&str]) -> Run {
 /// Runs `shipcased` with `args` and the environment variables `env`.
 pub fn shipcased_with(args: &[&str], env: &[(&str, &str)]) -> Run {
     let mut command = Command::new(BINARY);
-    command.args(args);
+    // Outside any git repository, so the code changes shipcased looks for with a model are
+    // never this repository's.
+    command.args(args).current_dir(std::env::temp_dir());
     for name in ENV {
         command.env_remove(name);
     }
@@ -65,10 +69,11 @@ pub fn shipcased_with(args: &[&str], env: &[(&str, &str)]) -> Run {
     }
 }
 
-/// Runs `shipcased guide --trace <trace> --out <out>` and checks it succeeded.
+/// Runs `shipcased guide --no-model --trace <trace> --out <out>` and checks it succeeded.
 pub fn guide(trace: &Path, out: &Path) -> Run {
     let run = shipcased(&[
         "guide",
+        "--no-model",
         "--trace",
         trace.to_str().expect("utf-8 path"),
         "--out",

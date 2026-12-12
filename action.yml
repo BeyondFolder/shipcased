@@ -13,8 +13,11 @@ inputs:
     description: "Where to write the guide."
     default: shipcased-guide
   anthropic-api-key:
-    description: "An Anthropic API key, from a secret. With it a model rewrites the guide for non-technical readers and writes the release note; without it, both are plain text from the trace and the pull request."
+    description: "An Anthropic API key, from a secret. Required unless `no-model` is true: a model writes the guide for non-technical readers and the release note from the code changes. Without it the run fails, except on a pull request from a fork (or Dependabot's), which gets no secrets: there the text is plain, with a notice."
     default: ""
+  no-model:
+    description: "Write the plain text from the trace and the pull request, without a model and without reading the code changes: no key needed."
+    default: "false"
   model:
     description: "The model to ask, like `claude-sonnet-5-5`. By default, shipcased's."
     default: ""
@@ -33,11 +36,23 @@ inputs:
   github-token:
     description: "The token that posts the pull request comment (needs `pull-requests: write`)."
     default: ${{ github.token }}
+  video:
+    description: "Also make the demo video (demo.mp4, demo.vtt captions, poster.jpg) of the same traces with the guide's text, and upload it as the `<artifact-name>-video` artifact. Needs ffmpeg, installed when the runner lacks it."
+    default: "false"
+  elevenlabs-api-key:
+    description: "An ElevenLabs API key, from a secret, for the video's narration (a paid API, billed per character; clips are cached between runs). Without it the video is silent, with captions."
+    default: ""
+  voice:
+    description: "The ElevenLabs voice id that narrates the video. By default, shipcased's."
+    default: ""
 
 outputs:
   guide-url:
     description: "The download address of guide.html, the one-page guide with its screenshots inside."
     value: ${{ steps.page.outputs.artifact-url }}
+  video-url:
+    description: "The download address of the video artifact, when `video` is true."
+    value: ${{ steps.video.outputs.artifact-url }}
 
 runs:
   using: composite
@@ -75,6 +90,7 @@ runs:
         INPUT_TRACE: ${{ inputs.trace }}
         INPUT_OUT: ${{ inputs.out }}
         INPUT_API_KEY: ${{ inputs.anthropic-api-key }}
+        INPUT_NO_MODEL: ${{ inputs.no-model }}
         INPUT_MODEL: ${{ inputs.model }}
         INPUT_BASE_URL: ${{ inputs.base-url }}
         INPUT_ARTIFACT_NAME: ${{ inputs.artifact-name }}
@@ -102,3 +118,33 @@ runs:
         INPUT_ARTIFACT_NAME: ${{ inputs.artifact-name }}
         PAGE_URL: ${{ steps.page.outputs.artifact-url }}
         FOLDER_URL: ${{ steps.folder.outputs.artifact-url }}
+    # The demo video, after the guide (it reuses the guide's text). Narration clips are
+    # cached across runs by a hash of their text and voice, so an unchanged step costs
+    # nothing the next time.
+    - name: Restore the narration cache
+      if: inputs.video == 'true'
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/shipcased-speech
+        key: shipcased-speech-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: shipcased-speech-
+    - name: Make the demo video
+      if: inputs.video == 'true'
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/action/video.sh"'
+      env:
+        BINARY: ${{ steps.bin.outputs.binary }}
+        INPUT_TRACE: ${{ inputs.trace }}
+        INPUT_OUT: ${{ inputs.out }}
+        INPUT_BASE_URL: ${{ inputs.base-url }}
+        INPUT_VOICE: ${{ inputs.voice }}
+        INPUT_ELEVENLABS_API_KEY: ${{ inputs.elevenlabs-api-key }}
+        VIDEO_OUT: ${{ runner.temp }}/${{ inputs.artifact-name }}-video
+        SPEECH_CACHE: ${{ runner.temp }}/shipcased-speech
+    - name: Upload the demo video
+      if: inputs.video == 'true'
+      id: video
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.artifact-name }}-video
+        path: ${{ runner.temp }}/${{ inputs.artifact-name }}-video

@@ -1,0 +1,77 @@
+---
+source: crates/shipcased/src/guide_command.rs
+expression: "read(&out.path().join(\"changes.json\"))"
+---
+{
+  "schema_version": 1,
+  "model": "anthropic/canned",
+  "range": {
+    "since": "v0.1.0",
+    "from": "tag",
+    "base": "ed558e7784a9e92e69af5d724b4566300abd3766",
+    "head": "58de16519155cf266994f031f336011bfda5aa1c"
+  },
+  "commits": [
+    {
+      "sha": "d6d3a834a54075944b73ba19e250b904b3478278",
+      "subject": "Mark an invoice as paid",
+      "merge": false
+    },
+    {
+      "sha": "58de16519155cf266994f031f336011bfda5aa1c",
+      "subject": "Tidy a helper",
+      "merge": false
+    }
+  ],
+  "files": [
+    {
+      "path": "src/app.js",
+      "status": "modified",
+      "kind": "source",
+      "added": 1,
+      "deleted": 0,
+      "binary": false,
+      "patch": "sent"
+    },
+    {
+      "path": "src/util.js",
+      "status": "added",
+      "kind": "source",
+      "added": 1,
+      "deleted": 0,
+      "binary": false,
+      "patch": "sent"
+    },
+    {
+      "path": "tests/paid.spec.ts",
+      "status": "added",
+      "kind": "test",
+      "added": 1,
+      "deleted": 0,
+      "binary": false,
+      "patch": "sent"
+    }
+  ],
+  "items": [
+    {
+      "text": "Mark an invoice as paid from the list, in one click.",
+      "commits": [
+        "d6d3a834a54075944b73ba19e250b904b3478278"
+      ],
+      "tests": [
+        {
+          "test": 1,
+          "heading": "Create, send and close an invoice",
+          "trace": "invoices-create-an-invoice-and-mark-it-as-paid-chromium/trace.zip"
+        }
+      ]
+    },
+    {
+      "text": "The invoice list keeps working as before.",
+      "commits": [
+        "58de16519155cf266994f031f336011bfda5aa1c"
+      ],
+      "tests": []
+    }
+  ]
+}

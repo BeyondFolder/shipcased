@@ -1,0 +1,812 @@
+//! Turns Playwright traces into a narrated demo video (`docs/architecture.md`, "The
+//! video").
+//!
+//! Raw recordings of a test are fast and jerky, with no pacing and no visible cursor. The
+//! video is made from the trace's own screencast frames, re-paced for a viewer: per step,
+//! the page before the action, a cursor moving to the recorded click point, the camera
+//! zooming towards the target, the click or the typing marked, then the result; a caption
+//! with the step's sentence, and a narration of it when there is a voice. Each scene lasts
+//! as long as its narration, so fast actions are slowed and long waits are cut.
+//!
+//! [`make`] writes `demo.mp4` (H.264 and AAC, 1280×720), `demo.vtt` (captions) and
+//! `poster.jpg`. Frames are drawn here and piped to `ffmpeg`, which must be installed.
+
+mod draw;
+mod encode;
+mod guide;
+mod speech;
+mod timeline;
+
+use std::collections::HashMap;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use image::codecs::jpeg::JpegEncoder;
+use image::{DynamicImage, RgbImage};
+use shipcased_trace::{
+    ActionKind, Point, Rect, Run, Step, find_traces, heading, read_trace, steps,
+};
+
+use crate::draw::{ACCENT, Kit, Page, SLOT, Typing};
+use crate::timeline::{Beat, CROSSFADE, FPS, KEY_BADGE, RIPPLE, Scene, Shot, Size, ease};
+
+pub use crate::encode::check_ffmpeg;
+pub use crate::guide::plain;
+pub use crate::speech::{
+    DEFAULT_VOICE, DEFAULT_VOICE_MODEL, ElevenLabs, Narrator, SAMPLE_RATE, Tone, Voice,
+    default_cache,
+};
+
+/// What to make the video from, and where to write it.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// A trace zip, or a `test-results/` directory of them.
+    pub trace: PathBuf,
+    /// A folder a `shipcased guide` run wrote: its `steps.json` gives the text.
+    pub guide: Option<PathBuf>,
+    /// Where `demo.mp4`, `demo.vtt` and `poster.jpg` go.
+    pub out: PathBuf,
+    pub title: Option<String>,
+    /// Replaces the recorded origin in "Open …" sentences, as in the guide.
+    pub base_url: Option<String>,
+    /// The ffmpeg program.
+    pub ffmpeg: PathBuf,
+}
+
+/// What [`make`] wrote.
+#[derive(Debug)]
+pub struct Made {
+    pub video: PathBuf,
+    pub captions: PathBuf,
+    pub poster: PathBuf,
+    /// Seconds.
+    pub duration: f64,
+    pub tests: usize,
+    pub steps: usize,
+    /// Whether the video has a narration (false: silent, with captions).
+    pub narrated: bool,
+    /// Whether the text came from the guide's `steps.json`.
+    pub guide_text: bool,
+    /// Seconds spent drawing and encoding.
+    pub render_seconds: f64,
+    pub warnings: Vec<String>,
+}
+
+/// One test's run and its steps.
+struct Test {
+    run: Run,
+    steps: Vec<Step>,
+    label: String,
+}
+
+/// What a scene shows, with its pictures and text.
+enum Look {
+    Title {
+        title: String,
+        intro: String,
+    },
+    Test {
+        label: String,
+        heading: String,
+        backdrop: Option<usize>,
+    },
+    Step {
+        before: usize,
+        after: usize,
+        section: Option<String>,
+        counter: String,
+        key: Option<String>,
+        anchor: Option<Rect>,
+        /// A typed field: its inside, where the typed text ends, and its colour.
+        typing: Option<(Rect, f64, [u8; 3])>,
+    },
+    End {
+        title: String,
+        summary: String,
+    },
+}
+
+/// A scene before timing: how it moves, what it shows, what is said.
+struct Part {
+    shot: Shot,
+    look: Look,
+    /// Said, and shown as the caption cue; empty for none.
+    text: String,
+}
+
+/// Makes the video. With a `narrator`, each scene's text is spoken; without one, or when
+/// the voice fails (a warning), the video is silent, with captions, paced for reading.
+pub fn make(options: &Options, narrator: Option<&mut Narrator>) -> Result<Made, String> {
+    check_ffmpeg(&options.ffmpeg)?;
+    let mut warnings = Vec::new();
+    let tests = read_tests(options, &mut warnings)?;
+
+    let written = options.guide.as_deref().and_then(|dir| {
+        let steps: Vec<&[Step]> = tests.iter().map(|test| test.steps.as_slice()).collect();
+        guide::read(dir, &steps)
+            .map_err(|err| warnings.push(err))
+            .ok()
+    });
+
+    let mut pictures = Pictures::default();
+    let parts = plan(
+        options,
+        &tests,
+        written.as_ref(),
+        &mut pictures,
+        &mut warnings,
+    )?;
+
+    // The narration, or none.
+    let mut clips: Vec<Vec<i16>> = vec![Vec::new(); parts.len()];
+    let narrated = match narrator {
+        Some(narrator) => {
+            let mut failed = None;
+            for (part, clip) in parts.iter().zip(clips.iter_mut()) {
+                if part.text.is_empty() {
+                    continue;
+                }
+                match narrator.speak(&part.text) {
+                    Ok(speech) => *clip = speech,
+                    Err(err) => {
+                        failed = Some(err);
+                        break;
+                    }
+                }
+            }
+            if let Some(err) = &failed {
+                warnings.push(format!(
+                    "the narration failed, so the video is silent, with captions: {err}"
+                ));
+                clips.iter_mut().for_each(Vec::clear);
+            }
+            failed.is_none()
+        }
+        None => false,
+    };
+    let lengths: Vec<f64> = parts
+        .iter()
+        .zip(&clips)
+        .map(|(part, clip)| {
+            if narrated {
+                clip.len() as f64 / f64::from(SAMPLE_RATE)
+            } else {
+                reading_time(&part.text)
+            }
+        })
+        .collect();
+    let shots: Vec<Shot> = parts.iter().map(|part| part.shot.clone()).collect();
+    let scenes = timeline::build(&shots, &lengths);
+    let duration = scenes
+        .last()
+        .map_or(0.0, |scene| scene.start + scene.duration);
+
+    std::fs::create_dir_all(&options.out)
+        .map_err(|err| format!("couldn't create {}: {err}", options.out.display()))?;
+    let video = options.out.join("demo.mp4");
+    let captions = options.out.join("demo.vtt");
+    let poster = options.out.join("poster.jpg");
+
+    // The audio track: each clip where its scene's narration starts; silence elsewhere.
+    let mut audio = vec![0i16; (duration * f64::from(SAMPLE_RATE)).round() as usize];
+    if narrated {
+        for (scene, clip) in scenes.iter().zip(&clips) {
+            let Some(at) = scene.speech_at else { continue };
+            let start = (at * f64::from(SAMPLE_RATE)).round() as usize;
+            for (slot, sample) in audio.iter_mut().skip(start).zip(clip) {
+                *slot = *sample;
+            }
+        }
+    }
+    let cues: Vec<(f64, f64, String)> = scenes
+        .iter()
+        .zip(&parts)
+        .filter(|(_, part)| !part.text.is_empty())
+        .map(|(scene, part)| (scene.start, scene.start + scene.duration, part.text.clone()))
+        .collect();
+    write(&captions, encode::vtt(&cues).as_bytes())?;
+
+    let started = Instant::now();
+    let wav = options.out.join(".demo-narration.wav");
+    write(&wav, &encode::wav(&audio))?;
+    let rendered = render(options, &scenes, &parts, &pictures, &wav, &video, &poster);
+    let _ = std::fs::remove_file(&wav);
+    rendered?;
+
+    Ok(Made {
+        video,
+        captions,
+        poster,
+        duration,
+        tests: tests.len(),
+        steps: tests.iter().map(|test| test.steps.len()).sum(),
+        narrated,
+        guide_text: written.is_some(),
+        render_seconds: started.elapsed().as_secs_f64(),
+        warnings,
+    })
+}
+
+/// How long a silent scene's text takes to read: about 15 characters a second.
+fn reading_time(text: &str) -> f64 {
+    if text.is_empty() {
+        0.0
+    } else {
+        0.6 + text.chars().count() as f64 / 15.0
+    }
+}
+
+fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    std::fs::write(path, bytes).map_err(|err| format!("couldn't write {}: {err}", path.display()))
+}
+
+/// The passing tests' runs and steps, as `shipcased guide` reads them: a failed test is
+/// left out with a warning.
+fn read_tests(options: &Options, warnings: &mut Vec<String>) -> Result<Vec<Test>, String> {
+    let traces = find_traces(&options.trace).map_err(|err| err.to_string())?;
+    if traces.is_empty() {
+        return Err(format!(
+            "no trace zips under {}. Run the tests with `trace: 'on'` in playwright.config.",
+            options.trace.display()
+        ));
+    }
+    let mut tests = Vec::new();
+    for path in &traces {
+        let label = path
+            .strip_prefix(&options.trace)
+            .ok()
+            .filter(|rest| !rest.as_os_str().is_empty())
+            .unwrap_or(path)
+            .display()
+            .to_string();
+        match read_trace(path) {
+            Ok(run) => match &run.failure {
+                Some(why) => warnings.push(format!(
+                    "skipped {label}: the test failed ({why}), so its steps don't show a \
+                     working flow"
+                )),
+                None => {
+                    let steps = steps(&run, options.base_url.as_deref());
+                    if steps.is_empty() {
+                        warnings.push(format!("skipped {label}: no steps"));
+                    } else {
+                        tests.push(Test { run, steps, label });
+                    }
+                }
+            },
+            Err(err) => warnings.push(format!("skipped a trace: {err}")),
+        }
+    }
+    if tests.is_empty() {
+        return Err(format!(
+            "no passing test to make a video from:\n{}",
+            warnings.join("\n")
+        ));
+    }
+    Ok(tests)
+}
+
+/// The decoded pictures, shared by the steps that show them.
+#[derive(Default)]
+struct Pictures {
+    images: Vec<RgbImage>,
+    /// By test and frame index; `None` for a blank or unreadable frame.
+    index: HashMap<(usize, usize), Option<usize>>,
+}
+
+impl Pictures {
+    fn add(&mut self, image: RgbImage) -> usize {
+        self.images.push(image);
+        self.images.len() - 1
+    }
+}
+
+/// The scenes: a title card, a card per test (when there are several), a scene per step,
+/// and an end card.
+fn plan(
+    options: &Options,
+    tests: &[Test],
+    written: Option<&guide::Written>,
+    pictures: &mut Pictures,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<Part>, String> {
+    let title = options
+        .title
+        .clone()
+        .or_else(|| written.map(|written| written.title.clone()))
+        .unwrap_or_else(|| match tests {
+            [only] => test_heading(&only.run),
+            _ => "Usage guide".to_owned(),
+        });
+    let intro = written
+        .and_then(|written| written.intro.as_deref())
+        .map(opening)
+        .unwrap_or_default();
+    let mut parts = vec![Part {
+        shot: Shot::Card { min: 3.0 },
+        look: Look::Title {
+            title: title.clone(),
+            intro: intro.clone(),
+        },
+        text: sentence_join(&title, &intro),
+    }];
+
+    for (t, test) in tests.iter().enumerate() {
+        let written = written.map(|written| &written.tests[t]);
+        let mut frames = test.run.frame_reader().map_err(|err| err.to_string())?;
+        let mut picture = |frame: Option<usize>, pictures: &mut Pictures| -> Option<usize> {
+            let frame = frame?;
+            if let Some(&known) = pictures.index.get(&(t, frame)) {
+                return known;
+            }
+            let found = frames
+                .image(&test.run.frames[frame])
+                .and_then(|bytes| decode(&bytes))
+                .map(|image| pictures.add(image));
+            pictures.index.insert((t, frame), found);
+            found
+        };
+
+        let heading = written.map_or_else(|| test_heading(&test.run), |w| w.heading.clone());
+        let first_picture = test
+            .steps
+            .iter()
+            .find_map(|step| picture(step.frame_after.or(step.frame_before), pictures));
+        if tests.len() > 1 {
+            parts.push(Part {
+                shot: Shot::Card { min: 2.0 },
+                look: Look::Test {
+                    label: format!("Part {} of {}", t + 1, tests.len()),
+                    heading: heading.clone(),
+                    backdrop: first_picture,
+                },
+                text: heading.clone(),
+            });
+        }
+        if first_picture.is_none() {
+            warnings.push(format!(
+                "{} has no screenshots, so its steps show an empty page",
+                test.label
+            ));
+        }
+
+        let mut last: Option<usize> = None;
+        for (i, step) in test.steps.iter().enumerate() {
+            let navigation = matches!(step.action, ActionKind::Navigate | ActionKind::GoBack);
+            let after = picture(step.frame_after, pictures);
+            let before = if navigation {
+                None
+            } else {
+                picture(step.frame_before, pictures)
+            };
+            let (before, after) = match (before, after) {
+                (Some(before), Some(after)) => (before, after),
+                (Some(one), None) | (None, Some(one)) => (one, one),
+                (None, None) => {
+                    let one = last.unwrap_or_else(|| pictures.add(empty_page()));
+                    (one, one)
+                }
+            };
+            last = Some(after);
+
+            let image = &pictures.images[before];
+            let size = Size {
+                width: f64::from(image.width()),
+                height: f64::from(image.height()),
+            };
+            // Points and boxes are in CSS pixels of the viewport the frame was recorded at.
+            let css_width = step
+                .frame_before
+                .or(step.frame_after)
+                .map(|frame| test.run.frames[frame].width)
+                .filter(|width| *width > 0.0)
+                .unwrap_or(size.width);
+            let scale = size.width / css_width;
+            let target = step.bbox.map(|rect| Rect {
+                x: rect.x * scale,
+                y: rect.y * scale,
+                width: rect.width * scale,
+                height: rect.height * scale,
+            });
+            let point = step.point.map(|p| Point {
+                x: p.x * scale,
+                y: p.y * scale,
+            });
+            let changed = (before != after)
+                .then(|| changed(&pictures.images[before], &pictures.images[after]))
+                .flatten();
+            let typed = match step.action {
+                ActionKind::Fill | ActionKind::Type => step
+                    .value
+                    .as_deref()
+                    .map_or(8, |value| value.chars().count()),
+                _ => 0,
+            };
+            let sentence = written.map_or_else(|| plain(&step.text), |w| w.steps[i].clone());
+            let section = written
+                .and_then(|w| w.sections.get(&section_start(&test.steps, i)))
+                .cloned()
+                .or_else(|| (!step.group.is_empty()).then(|| step.group.join(" › ")));
+            parts.push(Part {
+                shot: Shot::Step(Beat {
+                    kind: step.action,
+                    size,
+                    target,
+                    point,
+                    changed,
+                    typed,
+                }),
+                look: Look::Step {
+                    before,
+                    after,
+                    section,
+                    counter: format!("Step {} of {}", i + 1, test.steps.len()),
+                    key: (step.action == ActionKind::Press)
+                        .then(|| step.value.clone())
+                        .flatten(),
+                    anchor: target,
+                    typing: target
+                        .filter(|_| typed > 0 && before != after)
+                        .and_then(|box_| typed_field(&pictures.images[after], box_)),
+                },
+                text: sentence,
+            });
+        }
+    }
+
+    let steps: usize = tests.iter().map(|test| test.steps.len()).sum();
+    let summary = match tests.len() {
+        1 => format!("{steps} steps, from the app's end-to-end test"),
+        n => format!("{n} tests, {steps} steps, from the app's end-to-end tests"),
+    };
+    parts.push(Part {
+        shot: Shot::Card { min: 3.0 },
+        look: Look::End { title, summary },
+        text: String::new(),
+    });
+    Ok(parts)
+}
+
+/// The index of the first step of the section step `i` is in.
+fn section_start(steps: &[Step], i: usize) -> usize {
+    let mut start = i;
+    while start > 0 && steps[start - 1].group == steps[i].group {
+        start -= 1;
+    }
+    start
+}
+
+fn test_heading(run: &Run) -> String {
+    heading(
+        run.test.as_ref(),
+        run.title.as_deref().unwrap_or("Untitled test"),
+    )
+}
+
+/// The intro's first sentences, up to about 120 characters (at least one sentence): the
+/// title card is said, not read, and a long one holds the video up. The rest of a model's
+/// intro usually lists what the steps then show.
+fn opening(intro: &str) -> String {
+    const ENOUGH: usize = 120;
+    let mut out = String::new();
+    let mut rest = intro.trim();
+    while !rest.is_empty() {
+        let end = rest
+            .match_indices(['.', '!', '?'])
+            .map(|(i, _)| i + 1)
+            .find(|&i| rest[i..].is_empty() || rest[i..].starts_with(char::is_whitespace))
+            .unwrap_or(rest.len());
+        let sentence = &rest[..end];
+        if !out.is_empty() && out.chars().count() + sentence.chars().count() > ENOUGH {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(sentence);
+        rest = rest[end..].trim_start();
+    }
+    out
+}
+
+/// "Title. Intro", without doubling the title's own full stop.
+fn sentence_join(title: &str, intro: &str) -> String {
+    if intro.is_empty() {
+        return title.to_owned();
+    }
+    let stop = if title.ends_with(['.', '!', '?', ':']) {
+        ""
+    } else {
+        "."
+    };
+    format!("{title}{stop} {intro}")
+}
+
+/// A frame's image, or `None` when it can't be decoded or is blank (one flat colour, as a
+/// page shows before it paints). The same test as the guide's.
+fn decode(bytes: &[u8]) -> Option<RgbImage> {
+    let image = image::load_from_memory(bytes).ok()?;
+    let (mut low, mut high) = (u8::MAX, u8::MIN);
+    for pixel in image.to_luma8().pixels().step_by(97) {
+        low = low.min(pixel.0[0]);
+        high = high.max(pixel.0[0]);
+    }
+    (high.saturating_sub(low) >= 12).then(|| image.into_rgb8())
+}
+
+/// A placeholder for a step with no screenshot.
+fn empty_page() -> RgbImage {
+    RgbImage::from_pixel(1280, 720, image::Rgb([236, 238, 242]))
+}
+
+/// The part of the page that changed between two pictures of the same size: the box
+/// around the pixels whose brightness differs clearly (JPEG noise doesn't), or `None`
+/// when almost nothing changed.
+fn changed(before: &RgbImage, after: &RgbImage) -> Option<Rect> {
+    if before.dimensions() != after.dimensions() {
+        return None;
+    }
+    const STEP: u32 = 3;
+    let (width, height) = before.dimensions();
+    let luma = |p: &image::Rgb<u8>| {
+        (u32::from(p.0[0]) * 3 + u32::from(p.0[1]) * 6 + u32::from(p.0[2])) / 10
+    };
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    let mut count = 0;
+    for y in (0..height).step_by(STEP as usize) {
+        for x in (0..width).step_by(STEP as usize) {
+            if luma(before.get_pixel(x, y)).abs_diff(luma(after.get_pixel(x, y))) > 32 {
+                count += 1;
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    (count >= 12).then(|| Rect {
+        x: f64::from(x0),
+        y: f64::from(y0),
+        width: f64::from(x1 - x0 + STEP),
+        height: f64::from(y1 - y0 + STEP),
+    })
+}
+
+/// Where typing shows in a field's box, in the after picture: the box's inside, the x
+/// where the typed text ends (the last column of the first run of "ink", so an icon at the
+/// far end, like a clear button, isn't part of it), and the field's colour.
+fn typed_field(after: &RgbImage, target: Rect) -> Option<(Rect, f64, [u8; 3])> {
+    let inset = (target.height * 0.15).max(3.0);
+    let x0 = (target.x + inset).max(0.0).ceil() as u32;
+    let y0 = (target.y + inset).max(0.0).ceil() as u32;
+    let x1 = ((target.x + target.width - inset).floor() as u32).min(after.width());
+    let y1 = ((target.y + target.height - inset).floor() as u32).min(after.height());
+    if x1 <= x0 + 2 || y1 <= y0 + 2 {
+        return None;
+    }
+    let fill = after.get_pixel(x1 - 2, (y0 + y1) / 2).0;
+    let differs = |p: &image::Rgb<u8>| {
+        p.0.iter()
+            .zip(fill)
+            .map(|(a, b)| u32::from(a.abs_diff(b)))
+            .sum::<u32>()
+            > 90
+    };
+    let gap = (f64::from(y1 - y0) * 1.5) as u32;
+    let mut ink = None;
+    for x in x0..x1 {
+        if (y0..y1).any(|y| differs(after.get_pixel(x, y))) {
+            ink = Some(x + 1);
+        } else if ink.is_some_and(|end| x > end + gap) {
+            break;
+        }
+    }
+    let field = Rect {
+        x: f64::from(x0),
+        y: f64::from(y0),
+        width: f64::from(x1 - x0),
+        height: f64::from(y1 - y0),
+    };
+    ink.map(|ink| (field, f64::from(ink), fill))
+}
+
+/// Draws every frame and pipes it to ffmpeg; writes the poster.
+fn render(
+    options: &Options,
+    scenes: &[Scene],
+    parts: &[Part],
+    pictures: &Pictures,
+    wav: &Path,
+    video: &Path,
+    poster: &Path,
+) -> Result<(), String> {
+    let kit = Kit::new();
+    let backdrop = pictures.images.first();
+    let mut encoder = encode::Encoder::start(&options.ffmpeg, wav, video)?;
+    let mut previous: Option<RgbImage> = None;
+    let mut fade = RgbImage::new(draw::WIDTH, draw::HEIGHT);
+    for (scene, part) in scenes.iter().zip(parts) {
+        let card = match &part.look {
+            Look::Title { title, intro } => Some(kit.title_card(backdrop, title, intro)),
+            Look::Test {
+                label,
+                heading,
+                backdrop,
+            } => Some(kit.test_card(backdrop.map(|i| &pictures.images[i]), label, heading)),
+            Look::End { title, summary } => Some(kit.end_card(backdrop, title, summary)),
+            Look::Step { .. } => None,
+        };
+        if matches!(part.look, Look::Title { .. })
+            && let Some(card) = &card
+        {
+            write(poster, &jpeg(card)?)?;
+        }
+        let bar = match &part.look {
+            Look::Step {
+                section, counter, ..
+            } => Some(kit.caption(section.as_deref(), counter, &part.text)),
+            _ => None,
+        };
+
+        let mut frame = card.clone().unwrap_or_else(|| kit.stage().clone());
+        let count = (scene.duration * f64::from(FPS)).round() as u32;
+        for f in 0..count {
+            let t = f64::from(f) / f64::from(FPS);
+            // A settled frame is the one before it.
+            let settled = f > 0 && t - 1.0 / f64::from(FPS) >= scene.settle;
+            if !settled && let (Some(motion), Some(bar)) = (&scene.motion, &bar) {
+                step_frame(&kit, &mut frame, motion, &part.look, bar, pictures, t);
+            }
+            match &previous {
+                Some(previous) if t < CROSSFADE => {
+                    fade.copy_from_slice(previous);
+                    draw::crossfade(&mut fade, &frame, ease(t / CROSSFADE));
+                    encoder.frame(&fade)?;
+                }
+                _ => encoder.frame(&frame)?,
+            }
+        }
+        previous = Some(frame);
+    }
+    encoder.finish()
+}
+
+/// Draws a step scene at `t` seconds into it.
+fn step_frame(
+    kit: &Kit,
+    frame: &mut RgbImage,
+    motion: &timeline::Motion,
+    look: &Look,
+    bar: &RgbImage,
+    pictures: &Pictures,
+    t: f64,
+) {
+    let Look::Step {
+        before,
+        after,
+        key,
+        anchor,
+        typing,
+        ..
+    } = look
+    else {
+        return;
+    };
+    frame.copy_from_slice(kit.stage());
+    let camera = motion.camera.at(t);
+    let progress = |(from, to): (f64, f64)| ((t - from) / (to - from).max(1e-9)).clamp(0.0, 1.0);
+    let mix = motion.swap.map_or(1.0, |swap| ease(progress(swap)));
+    let typing = motion
+        .typing
+        .zip(*typing)
+        .filter(|((from, _), _)| t >= *from)
+        .map(|(span, (field, ink, fill))| Typing {
+            field,
+            ink,
+            fill,
+            progress: progress(span),
+        });
+    draw::page(
+        frame,
+        &Page {
+            before: &pictures.images[*before],
+            after: &pictures.images[*after],
+            mix,
+            typing,
+            camera,
+        },
+    );
+
+    let clip = draw::slot_clip();
+    if let Some((rect, from, until)) = motion.highlight {
+        let alpha = progress((from, from + 0.25)) * (1.0 - progress((until, until + 0.25)));
+        if alpha > 0.0 {
+            let mut rect = draw::rect_to_video(camera, rect);
+            rect = Rect {
+                x: rect.x - 5.0,
+                y: rect.y - 5.0,
+                width: rect.width + 10.0,
+                height: rect.height + 10.0,
+            };
+            draw::rounded_rect(
+                frame,
+                rect,
+                7.0,
+                Some(5.0),
+                [255, 255, 255],
+                0.55 * alpha,
+                clip,
+            );
+            draw::rounded_rect(frame, rect, 7.0, Some(3.0), ACCENT, alpha, clip);
+        }
+    }
+    if let Some((at, point)) = motion.press
+        && t >= at
+        && t <= at + RIPPLE
+    {
+        let p = (t - at) / RIPPLE;
+        let centre = draw::to_video(camera, point);
+        let radius = 10.0 + 34.0 * (1.0 - (1.0 - p).powi(3));
+        draw::ring(frame, centre, radius, 4.0, ACCENT, 1.0 - p, clip);
+        draw::disc(
+            frame,
+            Point {
+                x: centre.0,
+                y: centre.1,
+            },
+            12.0,
+            ACCENT,
+            0.8 * (1.0 - p),
+            clip,
+        );
+    }
+    if let (Some(at), Some(key)) = (motion.key_at, key)
+        && t >= at
+        && t <= at + KEY_BADGE
+    {
+        let alpha =
+            progress((at, at + 0.12)) * (1.0 - progress((at + KEY_BADGE - 0.3, at + KEY_BADGE)));
+        let anchor = anchor.map_or(
+            (SLOT.x + SLOT.width / 2.0, SLOT.y + SLOT.height - 90.0),
+            |rect| {
+                let rect = draw::rect_to_video(camera, rect);
+                (rect.x + rect.width / 2.0, rect.y + rect.height)
+            },
+        );
+        kit.key(frame, key, anchor, alpha);
+    }
+    if let Some(cursor) = &motion.cursor {
+        kit.cursor(frame, draw::to_video(camera, cursor.at(t)));
+    }
+    kit.bar(frame, bar);
+}
+
+fn jpeg(image: &RgbImage) -> Result<Vec<u8>, String> {
+    let mut out = Cursor::new(Vec::new());
+    JpegEncoder::new_with_quality(&mut out, 88)
+        .encode_image(&DynamicImage::ImageRgb8(image.clone()))
+        .map_err(|err| err.to_string())?;
+    Ok(out.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_opening_keeps_the_first_sentences_of_a_long_intro() {
+        let intro = "This feature helps anyone who manages billing keep track of what customers \
+                     owe. You can create a new invoice, optionally email it to the customer, and \
+                     mark it as paid once payment arrives. You can also narrow the list to \
+                     unpaid invoices and search for a customer by name.";
+        let kept = opening(intro);
+        assert!(kept.ends_with("what customers owe."), "{kept}");
+        assert_eq!(
+            opening("One sentence with v1.2 in it"),
+            "One sentence with v1.2 in it"
+        );
+        let long = "a ".repeat(80) + "end. Next.";
+        assert_eq!(opening(&long), long[..long.len() - 6].trim());
+    }
+}

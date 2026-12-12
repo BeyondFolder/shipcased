@@ -6,6 +6,59 @@ expression: canned.prompt.borrow()
 
 Customers can email an invoice and mark it as paid.
 
+# Code changes: the commits since v0.1.0 (ed558e7...58de165)
+
+## Commits, oldest first
+
+### d6d3a83
+Mark an invoice as paid
+
+From the list, one click.
+
+### 58de165
+Tidy a helper
+
+## Changed files
+
+- M src/app.js (source, +1 -0)
+- A src/util.js (source, +1 -0)
+- A tests/paid.spec.ts (test, +1 -0)
+
+## Patches
+
+src/app.js:
+```diff
+diff --git a/src/app.js b/src/app.js
+index 2ab5b59..5913a6d 100644
+--- a/src/app.js
++++ b/src/app.js
+@@ -1 +1,2 @@
+ list();
++markPaid();
+```
+
+src/util.js:
+```diff
+diff --git a/src/util.js b/src/util.js
+new file mode 100644
+index 0000000..d815786
+--- /dev/null
++++ b/src/util.js
+@@ -0,0 +1 @@
++export const one = 1;
+```
+
+tests/paid.spec.ts:
+```diff
+diff --git a/tests/paid.spec.ts b/tests/paid.spec.ts
+new file mode 100644
+index 0000000..632b71f
+--- /dev/null
++++ b/tests/paid.spec.ts
+@@ -0,0 +1 @@
++test('paid', () => {});
+```
+
 # The recorded guide: Usage guide
 
 ## Test 1: Create an invoice and mark it as paid

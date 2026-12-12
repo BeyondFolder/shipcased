@@ -1,0 +1,20 @@
+---
+source: crates/shipcased-video/tests/render.rs
+expression: captions
+---
+WEBVTT
+
+00:00:00.000 --> 00:00:03.000
+Find unpaid invoices
+
+00:00:03.000 --> 00:00:04.600
+Open the app.
+
+00:00:04.600 --> 00:00:07.500
+Click the Unpaid tab.
+
+00:00:07.500 --> 00:00:10.667
+Type “orbit” in the Search customer field.
+
+00:00:10.667 --> 00:00:13.467
+Press Enter in the Search customer field.

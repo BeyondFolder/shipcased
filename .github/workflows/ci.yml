@@ -23,6 +23,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings
+      # The video's end-to-end test renders with ffmpeg (it is skipped without it).
+      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg
       # GitHub sets CI=true, so insta fails on a snapshot mismatch instead of writing a new one.
       - run: cargo test --locked
       - run: cargo doc --no-deps --workspace --locked
@@ -39,9 +41,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked
-      # The composite action itself, with the binary just built and no comment.
+      # The composite action itself, with the binary just built, no comment and no model.
       - uses: ./
         with:
           trace: crates/shipcased/tests/fixtures/demo-results
           path: target/debug/shipcased
           comment: "false"
+          no-model: "true"
+          video: "true"

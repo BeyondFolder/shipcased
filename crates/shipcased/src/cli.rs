@@ -17,10 +17,15 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Write a usage guide (guide.md, guide.html, steps.json, one screenshot per step) and
-    /// a release note (release-note.md) from Playwright traces. Needs no API key; with
-    /// ANTHROPIC_API_KEY set, a model rewrites the text for non-technical readers.
+    /// Write a usage guide (guide.md, guide.html, steps.json, one screenshot per step), a
+    /// release note (release-note.md) and changes.json from Playwright traces and the code
+    /// changes since the last release. A model writes the text: it needs ANTHROPIC_API_KEY,
+    /// or --no-model for plain text from the trace alone.
     Guide(GuideArgs),
+    /// Make a narrated demo video (demo.mp4, demo.vtt captions, poster.jpg) from the same
+    /// traces, re-paced for a viewer. Needs ffmpeg; with ELEVENLABS_API_KEY set, ElevenLabs
+    /// narrates each step, otherwise the video is silent with captions.
+    Video(crate::video_command::VideoArgs),
 }
 
 #[derive(Debug, Args)]
@@ -53,17 +58,19 @@ pub struct GuideArgs {
     #[arg(long, value_name = "PATH")]
     pub pr_body_file: Option<PathBuf>,
 
-    /// Where the change starts: its commits are `BASE...HEAD`, what HEAD adds since it split
-    /// off from BASE. Taken from the pull request event when not given.
+    /// What changed since REV: the commits `REV...HEAD`, what HEAD adds since it split off
+    /// from REV. Default: in a pull request, its base; otherwise the newest tag reachable
+    /// from HEAD (`git describe --tags --abbrev=0`). `--base` is the same flag.
+    #[arg(long, value_name = "REV", alias = "base")]
+    pub since: Option<String>,
+
+    /// Where the change ends. Default: the pull request's head in a pull request, else HEAD.
     #[arg(long, value_name = "REV")]
-    pub base: Option<String>,
+    pub head: Option<String>,
 
-    /// Where the change ends.
-    #[arg(long, value_name = "REV", default_value = "HEAD", requires = "base")]
-    pub head: String,
-
-    /// The model that rewrites the text, used when ANTHROPIC_API_KEY is set. An Anthropic
-    /// model id, with or without `anthropic/`.
+    /// The model that writes the text, as `provider/model` (`anthropic/claude-sonnet-5-5`;
+    /// also openai, gemini and ollama, each with its usual key variable). A Claude model id
+    /// alone is Anthropic's.
     #[arg(
         long,
         value_name = "MODEL",
@@ -72,7 +79,8 @@ pub struct GuideArgs {
     )]
     pub model: String,
 
-    /// Don't ask a model even when ANTHROPIC_API_KEY is set: plain text from the trace.
+    /// Write the plain text from the trace and the pull request, without a model and without
+    /// reading the code changes: no key needed.
     #[arg(long)]
     pub no_model: bool,
 

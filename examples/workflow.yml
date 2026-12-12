@@ -20,7 +20,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # The whole history, so the model is told the pull request's commits.
+          # The whole history and the tags, so the model reads the code changes: the pull
+          # request's commits, or on a push the commits since the last release tag.
           fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
@@ -37,6 +38,6 @@ jobs:
         if: success() || failure()
         with:
           trace: examples/demo-app/test-results
-          # Optional: without a key, the guide and release note are plain text from the
-          # trace and the pull request.
+          # A model writes the guide and the release note. Pull requests from forks get no
+          # secrets: their text is plain, with a notice. `no-model: true` turns it off.
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}

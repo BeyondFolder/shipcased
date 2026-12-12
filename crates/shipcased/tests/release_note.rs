@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::path::Path;
+
 use common::{create_invoice_trace, demo_results, guide, read, shipcased_with};
 
 #[test]
@@ -18,6 +20,7 @@ fn without_a_key_the_release_note_comes_from_the_pull_request_and_the_tests() {
     let run = shipcased_with(
         &[
             "guide",
+            "--no-model",
             "--trace",
             demo_results().to_str().unwrap(),
             "--out",
@@ -48,33 +51,86 @@ fn with_no_pull_request_the_note_is_titled_after_the_guide() {
     );
 }
 
+/// `guide --trace <the create-invoice trace> --out <out>` and `extra`.
+fn args(out: &Path, extra: &[&str]) -> Vec<String> {
+    let mut args: Vec<String> = ["guide", "--trace"].map(str::to_owned).to_vec();
+    args.push(create_invoice_trace().display().to_string());
+    args.push("--out".to_owned());
+    args.push(out.display().to_string());
+    args.extend(extra.iter().map(|arg| (*arg).to_owned()));
+    args
+}
+
+fn run(args: &[String], env: &[(&str, &str)]) -> common::Run {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    shipcased_with(&args, env)
+}
+
+#[test]
+fn without_a_key_it_fails_early_and_says_why_unless_told_no_model() {
+    let out = tempfile::tempdir().unwrap();
+    let guide_dir = out.path().join("guide");
+    for env in [&[][..], &[("ANTHROPIC_API_KEY", " ")][..]] {
+        let failed = run(&args(&guide_dir, &[]), env);
+        assert_eq!(failed.code, 2, "{failed:#?}");
+        assert!(
+            failed.stderr.contains("ANTHROPIC_API_KEY isn't set")
+                && failed.stderr.contains("release note")
+                && failed.stderr.contains("--no-model"),
+            "{failed:#?}"
+        );
+        assert!(!guide_dir.exists(), "nothing is written");
+    }
+
+    // Another provider's model needs that provider's key.
+    let failed = run(
+        &args(&guide_dir, &["--model", "openai/gpt-5"]),
+        &[("ANTHROPIC_API_KEY", "not-a-key")],
+    );
+    assert_eq!(failed.code, 2, "{failed:#?}");
+    assert!(
+        failed.stderr.contains("OPENAI_API_KEY isn't set"),
+        "{failed:#?}"
+    );
+
+    // A key pasted with a line break is a mistake to fix, not a request that fails later.
+    let failed = run(
+        &args(&guide_dir, &[]),
+        &[("ANTHROPIC_API_KEY", "not-a-key\n")],
+    );
+    assert_eq!(failed.code, 2, "{failed:#?}");
+    assert!(failed.stderr.contains("line break"), "{failed:#?}");
+
+    let plain = run(&args(&guide_dir, &["--no-model"]), &[]);
+    assert_eq!(plain.code, 0, "{plain:#?}");
+    assert_eq!(plain.stderr, "");
+    assert!(plain.stdout.contains("No model was used"), "{plain:#?}");
+    assert!(!guide_dir.join("changes.json").exists());
+}
+
 #[test]
 fn a_model_that_cannot_be_reached_never_fails_the_run() {
     let with_key = tempfile::tempdir().unwrap();
-    let args = |out: &std::path::Path| {
-        vec![
-            "guide".to_owned(),
-            "--trace".to_owned(),
-            create_invoice_trace().display().to_string(),
-            "--out".to_owned(),
-            out.display().to_string(),
-        ]
-    };
-    let argv = args(with_key.path());
-    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
     // Nothing listens on port 9 (discard): the request fails at once, with no network.
-    let run = shipcased_with(
-        &argv,
+    let failed = run(
+        &args(with_key.path(), &[]),
         &[
             ("ANTHROPIC_API_KEY", "not-a-key"),
             ("ANTHROPIC_BASE_URL", "http://127.0.0.1:9"),
         ],
     );
-    assert_eq!(run.code, 0, "{run:#?}");
+    assert_eq!(failed.code, 0, "{failed:#?}");
     assert!(
-        run.stderr.contains("the model's text wasn't used"),
-        "{run:#?}"
+        failed.stderr.contains("the model's text wasn't used"),
+        "{failed:#?}"
     );
+    // The code changes were looked for (the test runs outside any git repository), so
+    // changes.json says what was read: nothing, and no items.
+    let changes: serde_json::Value =
+        serde_json::from_str(&read(&with_key.path().join("changes.json"))).unwrap();
+    assert_eq!(changes["range"], serde_json::Value::Null);
+    assert_eq!(changes["items"], serde_json::json!([]));
+    assert_eq!(changes.get("model"), Some(&serde_json::Value::Null));
 
     let without = tempfile::tempdir().unwrap();
     guide(&create_invoice_trace(), without.path());
@@ -85,44 +141,12 @@ fn a_model_that_cannot_be_reached_never_fails_the_run() {
         );
     }
 
-    // --no-model doesn't try.
-    let mut argv = args(with_key.path());
-    argv.push("--no-model".to_owned());
-    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let run = shipcased_with(&argv, &[("ANTHROPIC_API_KEY", "not-a-key")]);
-    assert_eq!(run.code, 0, "{run:#?}");
-    assert_eq!(run.stderr, "");
-
-    // A model that isn't Anthropic's is a warning too, not a failure.
-    let argv = args(with_key.path());
-    let mut argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    argv.extend(["--model", "openai/gpt-5"]);
-    let run = shipcased_with(&argv, &[("ANTHROPIC_API_KEY", "not-a-key")]);
-    assert_eq!(run.code, 0, "{run:#?}");
-    assert!(run.stderr.contains("isn't an Anthropic model"), "{run:#?}");
-}
-
-#[test]
-fn a_key_pasted_with_a_newline_still_reaches_the_model() {
-    let out = tempfile::tempdir().unwrap();
-    let run = shipcased_with(
-        &[
-            "guide",
-            "--trace",
-            create_invoice_trace().to_str().unwrap(),
-            "--out",
-            out.path().to_str().unwrap(),
-        ],
-        &[
-            ("ANTHROPIC_API_KEY", "not-a-key\n"),
-            ("ANTHROPIC_BASE_URL", "http://127.0.0.1:9"),
-        ],
+    // --no-model doesn't try, and leaves no changes.json from the run before.
+    let quiet = run(
+        &args(with_key.path(), &["--no-model"]),
+        &[("ANTHROPIC_API_KEY", "not-a-key")],
     );
-    assert_eq!(run.code, 0, "{run:#?}");
-    // The request was made (and found nothing listening), not refused as a bad header.
-    assert!(
-        run.stderr.contains("the model's text wasn't used"),
-        "{run:#?}"
-    );
-    assert!(!run.stderr.contains("header"), "{run:#?}");
+    assert_eq!(quiet.code, 0, "{quiet:#?}");
+    assert_eq!(quiet.stderr, "");
+    assert!(!with_key.path().join("changes.json").exists());
 }

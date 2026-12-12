@@ -1,0 +1,25 @@
+[package]
+name = "shipcased-video"
+description = "Turns a Playwright trace into a narrated demo video, re-paced for a viewer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+# Embeds the Inter font (fonts/), under the SIL Open Font License 1.1: fonts/OFL.txt.
+
+[dependencies]
+shipcased-trace.workspace = true
+ab_glyph.workspace = true
+image.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1_smol.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

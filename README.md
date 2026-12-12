@@ -2,9 +2,9 @@
 
 Turn your Playwright tests into a step-by-step usage guide with annotated screenshots, and a release note, for the people who didn't build the feature: product, support, sales and customers.
 
-Your end-to-end tests already click through every new feature. shipcased reads the trace Playwright records of that run and writes down what the test did, one step per action, with a screenshot of each step and the element to click or type in highlighted. On a pull request, the GitHub Action attaches the guide to the run and posts the release note as a comment.
+Your end-to-end tests already click through every new feature. shipcased reads the trace Playwright records of that run and writes down what the test did, one step per action, with a screenshot of each step and the element to click or type in highlighted. It also reads the code changes since your last release (or in the pull request), so the release note says what shipped, change by change, each linked to the part of the guide that shows it. A model writes the text for people who didn't build the feature, and shipcased checks it against the recording and the commits. On a pull request, the GitHub Action attaches the guide to the run and posts the release note as a comment.
 
-Built on [assertrust](https://github.com/BeyondFolder/assertrust)'s engine (Apache-2.0): its test-file parser names the tests, and its git layer reads the pull request's commits.
+Built on [assertrust](https://github.com/BeyondFolder/assertrust)'s engine (Apache-2.0): its test-file parser names the tests, its git layer reads the commits and changes, and its model client asks the model.
 
 ## Quick start
 
@@ -16,18 +16,19 @@ curl -fsSL https://shipcased.tech/install.sh | sh
 
 The script downloads the build for your machine from `https://shipcased.tech/dl/latest/`, checks its SHA-256 against `SHA256SUMS` there, and puts it in `~/.local/bin` (set `SHIPCASED_INSTALL_DIR` for another folder). No sudo; it prints the line to add if that folder isn't on your PATH. On Windows, download `https://shipcased.tech/dl/latest/shipcased-x86_64-pc-windows-msvc.zip` and unzip it. The builds are for Linux with glibc 2.35 or newer (x86_64, arm64), macOS (Apple silicon, Intel) and Windows (x86_64).
 
-Then:
+Then, in your project's git repository:
 
 ```sh
-npx playwright test          # with `use: { trace: 'on' }` in playwright.config.ts
+export ANTHROPIC_API_KEY=...   # your key: a model writes the guide and the release note
+npx playwright test            # with `use: { trace: 'on' }` in playwright.config.ts
 shipcased guide --trace test-results --out guide
 ```
 
-Then open `guide/guide.html`. No tests at hand? Try it on a real trace from the demo app:
+Then open `guide/guide.html` and `guide/release-note.md`. Without a key, `shipcased guide` stops and says so; add `--no-model` for the plain text built from the trace alone. No tests at hand? Try it on a real trace from the demo app:
 
 ```sh
 curl -fsSLO https://shipcased.tech/sample/trace.zip
-shipcased guide --trace trace.zip --out out
+shipcased guide --trace trace.zip --out out --no-model
 ```
 
 To build it from source instead, you need Rust 1.97.1 or newer. The repository is private until launch, so this line and the Action's `uses: BeyondFolder/shipcased@main` work only for people with access until then:
@@ -44,7 +45,7 @@ npm install
 npx playwright install chromium
 npx playwright test
 cd ../..
-cargo run -- guide --trace examples/demo-app/test-results --out out
+cargo run -- guide --trace examples/demo-app/test-results --out out   # --no-model without a key
 ```
 
 ## What you get
@@ -54,7 +55,8 @@ cargo run -- guide --trace examples/demo-app/test-results --out out
 - `guide.html`: the whole guide as one page, with every screenshot embedded. Send it as a file.
 - `guide.md`: the same guide in Markdown, with its images in `steps/`.
 - `steps/01.jpg`, `02.jpg`, …: one screenshot per step, with the target highlighted, and `NN-result.jpg` for how a test left the page.
-- `release-note.md`: a short note for users about what changed, pointing to the guide.
+- `release-note.md`: what shipped since the last release (or in the pull request), for users: one line per change, each naming the part of the guide that shows it, or saying there is no walkthrough yet.
+- `changes.json`: the same as data: the range, its commits and changed files, and each release-note item with the commits it is based on and the guide's tests that show it (schema in `docs/architecture.md`). Not written with `--no-model`.
 - `steps.json`: the steps as data (schema in `docs/architecture.md`).
 
 Each `test.step('Create the invoice', …)` becomes a section heading. A passing `expect` on an element becomes a "You should see" line under the step before it when it checks that the element is visible or hidden, its text, value or count, or that it is checked, enabled or disabled; other checks (`toHaveURL`, `toHaveTitle`, `toHaveAttribute`, `toHaveClass`, screenshots) are left out. Navigations, clicks, typing, key presses, choosing an option, ticking a checkbox, hovering and uploads become steps; everything else in the test is left out.
@@ -72,29 +74,55 @@ Anything else stays in, so keep it out of the traces you make guides from:
 - Log in where no guide is made from: a setup project (`auth.setup.ts`) writes its own trace under `test-results/` too, so turn traces off for it (`use: { trace: 'off' }` in that project) or point `--trace` at the folders of the tests you want. Reusing a saved login (`storageState`) keeps the login out of every other test's trace.
 - A field that holds a secret but isn't named like one: name it like one (a label or test id with "secret" or "token" in it), or fill it in a test you don't make guides from.
 
-## With or without a model
+## The model and the code changes
 
-**Without a key**, everything works offline. The steps are sentences built from your locators: `getByRole('button', { name: 'Create invoice' })` becomes "Click the **Create invoice** button." The release note is the pull request's title, the first paragraph of its description, and the names of the tests.
+A model writes the text, so `shipcased guide` needs a key: `ANTHROPIC_API_KEY` for the default model, `claude-sonnet-5-5`. Without one it stops before doing anything and says so (exit 2). `--no-model` writes the plain text instead: the steps are sentences built from your locators (`getByRole('button', { name: 'Create invoice' })` becomes "Click the **Create invoice** button."), and the release note is the pull request's title, the first paragraph of its description and the names of the tests. With `--no-model` the code changes aren't read and nothing leaves your machine.
 
-**With `ANTHROPIC_API_KEY` set**, a Claude model rewrites the text for non-technical readers: a real title, an intro saying what the feature is for, clearer step sentences and section headings, and a release note in plain words. It is sent the pull request's title and description, its commit messages, the names of the changed files, and the steps as text, which hold what the test typed (except in fields that look secret, see above). Screenshots and diffs are not sent.
+With the model, the guide gets a real title, an intro saying what the feature is for, clearer step sentences and section headings. The release note covers a range of commits:
 
-The recorded steps stay the ground truth, and shipcased checks that instead of trusting the model:
+- `--since <ref>` (`--base` is the same flag) up to `--head` (default `HEAD`): what HEAD adds since it split off from that ref.
+- Without `--since`: in a pull request (GitHub Actions), its base and head; otherwise the newest tag reachable from HEAD, the way `git describe --tags --abbrev=0` finds it, as the last release. When HEAD itself carries that tag (a release build), the tag before it. With no tag and no pull request, shipcased says so and the release note comes from the tests and the pull request text alone. Check out with `fetch-depth: 0` so the history and tags are there.
 
-- The model returns one sentence per step number. An answer that adds, drops, merges or reorders steps or sections is thrown away, and the plain text is kept.
+The release note lists one item per change users can see, grouped from the commits, in plain words, with the guide's test that shows it, or "No walkthrough in the guide yet." A test whose feature didn't change stays in the guide but isn't announced.
+
+**What is sent to the model** (one request per run, to the provider of `--model`):
+
+- the pull request's title and description (cut at 6,000 characters), when there is one;
+- the range's commit messages (the newest 150, 600 characters each, merge commits apart) and its changed files with their kind and lines added and removed (up to 300);
+- patch text of the changed files, at most 60 KB in all and 12 KB per file, user-facing source first, then other files, then tests and CI config. Never sent: patches of files that look like secrets or env files (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `.npmrc`, `.netrc`, names with secret, credential or password in them, …), and, as noise, lockfiles, generated or minified files, snapshots, vendored code and binary files. A patch line that looks like it holds a key or token (a `sk-`/`ghp_`/`AKIA…` token, a private key, a long value next to a word like password or token) is replaced by `[line hidden: it looks like a key or token]`. A warning says what was cut or left out, and `changes.json` says it per file;
+- the steps as text, which hold what the test typed, except in fields that look secret (see above).
+
+Screenshots are not sent.
+
+shipcased checks the answer instead of trusting it:
+
+- The recorded steps stay the ground truth. The model returns one sentence per step number; an answer that adds, drops, merges or reorders steps or sections is thrown away, and the plain text is kept.
 - A step sentence that names something on screen that the recorded step and its checks don't, leaves out a name the recorded step has, or drops the value typed keeps its recorded sentence, with a warning.
-- The text is plain prose. A title, intro, heading or release note with a link, a web address, an image, HTML or an @mention is thrown away with the rest of the answer; a step sentence with one that the recording doesn't hold keeps its recorded sentence. So text in a pull request or commit can't make the guide or the comment carry a link.
+- Each release-note item must cite the commits it is based on; each cited hash must be a commit of the range, and each test it links must be in the guide. With no commits read, an item may cite none. An item that fails is dropped with a warning.
+- The text is plain prose. A title, intro or heading with a link, a web address, an image, HTML or an @mention throws the whole answer away; a release-note item with one is dropped; a step sentence with one that the recording doesn't hold keeps its recorded sentence. So text in a pull request, commit or patch can't make the guide or the comment carry a link.
 - If the model can't be reached or answers badly, the run still succeeds with the plain text, and says why on stderr and in `steps.json`'s `warnings`.
 
-`--model` (or `SHIPCASED_MODEL`) picks the model; the default is `claude-sonnet-5-5`. `--no-model` turns it off even when a key is set.
+`--model` (or `SHIPCASED_MODEL`) picks the model, as `provider/model`: `anthropic/…` (a Claude id alone works too), `openai/…`, `gemini/…` or `ollama/…`, each with its usual key variable (`OPENAI_API_KEY`, `GEMINI_API_KEY`; Ollama needs none). The model client is assertrust's.
 
-Where the pull request comes from:
+`--pr-title`, and `--pr-body` or `--pr-body-file`, give the pull request; in GitHub Actions they are read from the event (`$GITHUB_EVENT_PATH`) when not given. `--guide-link <url>` sets where the release note points for the guide (default `guide.html`, next to it).
 
-- `--pr-title`, and `--pr-body` or `--pr-body-file`. In GitHub Actions they are read from the event (`$GITHUB_EVENT_PATH`) when not given.
-- `--base <rev>` (and `--head`, default `HEAD`) for the commits: what head adds since it split off from base. In GitHub Actions, the pull request's base and head, which need the full history: check out with `fetch-depth: 0`.
+## The demo video
 
-The model is asked only when there is a key: without one, the commits aren't read.
+`shipcased video --trace test-results --guide guide --out video` makes a short narrated video of the same tests, for people who would rather watch than read:
 
-`--guide-link <url>` sets where the release note points for the guide (default `guide.html`, next to it).
+- `demo.mp4`: 1280×720, H.264 and AAC, plays in browsers and on phones.
+- `demo.vtt`: the captions, one per scene (`<track kind="captions">`).
+- `poster.jpg`: the title card, for `<video poster>`.
+
+A raw recording of a test is fast and jerky, with no pacing and a cursor you can't see. The video is made from the trace's own screenshots instead, re-paced for a viewer: a title card, a card per test, then for each step the page before it, a cursor moving to where the test clicked, the camera zooming in on the element, a ring where the click lands (or the typed text appearing in the field, or the key pressed), then the page after, zooming back out when the change is elsewhere on the page. A caption bar shows the step's sentence and its section; an end card closes. Each step lasts as long as its narration (about three seconds), so fast actions slow down and the waits between them are cut.
+
+`--guide <dir>` reuses what a `shipcased guide` run of the same traces wrote in `steps.json`: the title, the first sentence or two of the intro, the headings and the step sentences, so the guide and the video say the same thing. Without it, the video uses the plain sentences from the trace. A guide made from other traces is ignored, with a warning.
+
+**Narration costs money.** With `ELEVENLABS_API_KEY` set, ElevenLabs' text-to-speech API (a paid API, billed per character) reads the title, each test's heading and each step's sentence: the demo app's video is about 600 characters. Only that text is sent, the same sentences as the guide's, which leave out what was typed into secret fields. Clips are cached by a hash of their text and voice (in `~/.cache/shipcased/speech`, or `--speech-cache <dir>`), so a rerun only pays for sentences that changed. `--voice <id>` (`SHIPCASED_VOICE`) picks an ElevenLabs voice, by default "George" (`JBFqnCBsd6RMkjVDRZzb`), and `--voice-model` (`SHIPCASED_VOICE_MODEL`) the model, by default `eleven_multilingual_v2`. Without a key, or with `--no-narration`, the video is silent with captions, paced for reading; when ElevenLabs fails, the same, with a warning. It never fails the run.
+
+It needs [ffmpeg](https://ffmpeg.org/download.html) with its usual H.264 encoder (libx264) on the PATH, or `--ffmpeg <path>`. A minute of video takes about ten seconds to render.
+
+The pictures are the screenshots as recorded: a password field shows dots, as the page did, and text typed anywhere else shows as typed, so the advice above holds for the video too (made-up data in these tests).
 
 ## GitHub Action
 
@@ -118,12 +146,16 @@ jobs:
         if: success() || failure()
         with:
           trace: test-results
-          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }} # optional
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
+
+The key is required: without it the step fails and says so, unless you set `no-model: true` for plain text. A pull request from a fork (or Dependabot's) gets no secrets, so there the action writes the plain text and adds a notice instead of failing. `fetch-depth: 0` gives it the history and tags it reads the code changes from.
 
 The action writes the guide and uploads the folder as the `shipcased-guide` artifact, plus `guide.html` on its own as a second artifact, `shipcased-guide.html`, that opens in a browser. It adds the release note to the job summary and posts it as one comment on the pull request, edited on later pushes instead of posted again. The comment links to both artifacts and says when the text was written without a model; an @name in it doesn't notify anyone. When the action runs more than once in a workflow run (a matrix of browsers or shards), give each job its own `artifact-name`: it names both artifacts and keeps each job's comment apart. A full example that runs the demo app's tests: [`examples/workflow.yml`](examples/workflow.yml).
 
-Inputs: `trace` (default `test-results`), `out` (default `shipcased-guide`), `anthropic-api-key`, `model`, `base-url`, `comment` (default `true`), `artifact-name`, `path` (a shipcased binary to run instead of building one) and `github-token`. Output: `guide-url`, the address of `guide.html`.
+Inputs: `trace` (default `test-results`), `out` (default `shipcased-guide`), `anthropic-api-key`, `no-model` (default `false`), `model`, `base-url`, `comment` (default `true`), `artifact-name`, `path` (a shipcased binary to run instead of building one) and `github-token`. Output: `guide-url`, the address of `guide.html`.
+
+With `video: true`, the action also makes the demo video, with the guide's text, and uploads it as the `<artifact-name>-video` artifact (output `video-url`); it installs ffmpeg when the runner lacks it. `elevenlabs-api-key: ${{ secrets.ELEVENLABS_API_KEY }}` narrates it and `voice` picks the voice; without a key the video is silent, with captions. The narration clips are cached between runs (`actions/cache`), so only changed sentences are paid for.
 
 Used at a version tag (`BeyondFolder/shipcased@v0.1.0`), the action downloads the prebuilt binary for the runner (Linux or macOS) from shipcased.tech and checks it against `SHA256SUMS`. On a branch like `@main`, on Windows runners, or when the download fails, it builds shipcased from its own source with the runner's cargo and caches the build: the first run on each new version builds it, which takes a while, and later runs restore it from the cache.
 
@@ -137,10 +169,11 @@ Used at a version tag (`BeyondFolder/shipcased@v0.1.0`), the action downloads th
 
 ## Limits
 
-- Not built yet: the narrated demo video.
-- The model is Claude only (Anthropic's API).
+- The video: a step whose screenshot came late (see "One screenshot per step") shows the page from before it, and nothing is typed into a field whose result wasn't recorded. The camera zooms in at most 1.8×, so 800×450 screenshots look soft: record them at the window's size. A caption longer than two lines is cut on screen (the narration and `demo.vtt` keep it whole). One voice, English only tried.
+- Tried with Claude only. The OpenAI, Gemini and Ollama models go through the same client (assertrust's) but haven't been tried here, and the action takes an Anthropic key only.
+- The release note is as good as the commit messages and the patches that fit the budget: in a big release, the patches of many files are left out (the warning lists them).
 - Only Playwright traces, verified on Playwright 1.66 with Chromium. Older trace formats are read on a best-effort basis, without fixtures to prove them.
-- The checks on the model's text are structural: they catch added, dropped or reordered steps and names that aren't in the recording, not every wrong word. The intro and release note are only as accurate as the pull request's description.
+- The checks on the model's text are structural: they catch added, dropped or reordered steps, names that aren't in the recording and release-note items that cite no real commit, not every wrong word. An item can cite a real commit and still describe it wrongly.
 - The GitHub Action has not been run on GitHub's runners yet (CI runs it on the test fixtures once the workflow runs there).
 - The release workflow hasn't run on GitHub yet. The install script was tried on Linux x86_64 with a local build; the macOS, arm64 and Windows builds haven't been tried on those systems.
 
