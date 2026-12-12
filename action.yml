@@ -108,16 +108,6 @@ runs:
       with:
         path: ${{ steps.run.outputs.page }}
         archive: false
-    - name: Comment on the pull request
-      if: inputs.comment == 'true' && github.event.pull_request.number
-      shell: bash
-      run: '"$GITHUB_ACTION_PATH/action/comment.sh"'
-      env:
-        GH_TOKEN: ${{ inputs.github-token }}
-        INPUT_OUT: ${{ inputs.out }}
-        INPUT_ARTIFACT_NAME: ${{ inputs.artifact-name }}
-        PAGE_URL: ${{ steps.page.outputs.artifact-url }}
-        FOLDER_URL: ${{ steps.folder.outputs.artifact-url }}
     # The demo video, after the guide (it reuses the guide's text). Narration clips are
     # cached across runs by a hash of their text and voice, so an unchanged step costs
     # nothing the next time.
@@ -148,3 +138,16 @@ runs:
       with:
         name: ${{ inputs.artifact-name }}-video
         path: ${{ runner.temp }}/${{ inputs.artifact-name }}-video
+    # The comment comes last, so it can link the video; it is posted even when the video
+    # failed, as long as the guide was written.
+    - name: Comment on the pull request
+      if: ${{ !cancelled() && steps.run.outcome == 'success' && inputs.comment == 'true' && github.event.pull_request.number }}
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/action/comment.sh"'
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        INPUT_OUT: ${{ inputs.out }}
+        INPUT_ARTIFACT_NAME: ${{ inputs.artifact-name }}
+        PAGE_URL: ${{ steps.page.outputs.artifact-url }}
+        FOLDER_URL: ${{ steps.folder.outputs.artifact-url }}
+        VIDEO_URL: ${{ steps.video.outputs.artifact-url }}

@@ -68,7 +68,7 @@ fn a_narrated_video_plays_with_its_captions() {
     let mut narrator = Narrator::new(&tone, None);
     let made = make(&options(dir.path()), Some(&mut narrator)).expect("the video");
     assert!(made.narrated && made.warnings.is_empty(), "{made:?}");
-    assert_eq!((made.tests, made.steps), (1, 4));
+    assert_eq!((made.tests, made.steps), (1, 3));
 
     let info = probe(&made.video);
     let streams = info["streams"].as_array().expect("streams");

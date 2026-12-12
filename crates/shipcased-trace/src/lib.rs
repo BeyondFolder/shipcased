@@ -9,8 +9,10 @@
 
 mod locator;
 mod read;
+mod snapshot;
 mod steps;
 mod title;
+mod url;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -19,7 +21,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 pub use crate::locator::Target;
-pub use crate::steps::{ActionKind, Highlight, Step, escape_markdown, steps};
+pub use crate::snapshot::Element;
+pub use crate::steps::{ActionKind, Highlight, Step, escape_markdown, key_label, steps};
 pub use crate::title::{TestTitle, heading};
 
 /// Reads one trace zip.
@@ -168,6 +171,11 @@ pub struct Action {
     pub group: Vec<String>,
     /// The test runner's params, e.g. `{ "locator": "getByRole('button')", "expected": … }`.
     pub runner_params: Option<Value>,
+    /// The call's title, when the trace gives one: `Evaluate` for the element lookup of a
+    /// `locator.evaluate`.
+    pub title: Option<String>,
+    /// The element the call acted on, from its DOM snapshot.
+    pub element: Option<Element>,
     pub(crate) context: usize,
     /// Position in its context's event file of the input event (or of `before` when there
     /// is none): frames recorded before it show the page as the user acts.

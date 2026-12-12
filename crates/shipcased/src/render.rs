@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 
 use base64::Engine as _;
-use shipcased_trace::escape_markdown;
+use shipcased_trace::{ActionKind, Highlight, escape_markdown};
 
 use crate::guide::{Guide, GuideStep, GuideTest};
 
@@ -68,18 +68,69 @@ fn markdown_step(out: &mut String, step: &GuideStep) {
     }
 }
 
+/// The model's intro, or how many steps and runs; then what the pictures' marks mean.
 fn intro(guide: &Guide) -> String {
-    if let Some(intro) = &guide.intro {
-        return intro.clone();
+    let intro = guide.intro.clone().unwrap_or_else(|| {
+        let steps: usize = guide.tests.iter().map(|test| test.steps.len()).sum();
+        let tests = guide.tests.len();
+        format!(
+            "{steps} step{} from {tests} recorded test run{}.",
+            if steps == 1 { "" } else { "s" },
+            if tests == 1 { "" } else { "s" },
+        )
+    });
+    match marks(guide) {
+        Some(marks) => format!("{intro} {marks}"),
+        None => intro,
     }
-    let steps: usize = guide.tests.iter().map(|test| test.steps.len()).sum();
-    let tests = guide.tests.len();
-    format!(
-        "{steps} step{} from {tests} recorded test run{}. The screenshots come from the run; \
-         the highlighted box marks where to click or type.",
-        if steps == 1 { "" } else { "s" },
-        if tests == 1 { "" } else { "s" },
-    )
+}
+
+/// What the screenshots' marks mean, said only for the marks this guide draws (`annotate`):
+/// a box around the element, an arrow at a click the trace has no box for, none at all.
+fn marks(guide: &Guide) -> Option<String> {
+    let pictured = || {
+        guide
+            .tests
+            .iter()
+            .flat_map(|test| &test.steps)
+            .filter(|step| step.screenshot.is_some())
+    };
+    pictured().next()?;
+    let marked = |step: &&GuideStep| step.step.highlight != Highlight::None;
+    let boxes = pictured().any(|step| marked(&step) && step.step.bbox.is_some());
+    let arrows = pictured()
+        .any(|step| marked(&step) && step.step.bbox.is_none() && step.step.point.is_some());
+    let unmarked = pictured().any(|step| {
+        !marked(&step)
+            && !matches!(
+                step.step.action,
+                ActionKind::Navigate | ActionKind::GoBack | ActionKind::Script
+            )
+    });
+    let mut parts = Vec::new();
+    if boxes {
+        parts.push("an orange box marks the element to click or type in");
+    }
+    if arrows {
+        parts.push(if boxes {
+            "an orange arrow points at the spot when the recording has no outline of the element"
+        } else {
+            "an orange arrow points at the spot to click or type in"
+        });
+    }
+    if unmarked {
+        parts.push(if parts.is_empty() {
+            "they carry no marks, as the recording didn't say where on the page each step acted"
+        } else {
+            "a step without a mark shows the page as it was"
+        });
+    }
+    let parts = match parts.as_slice() {
+        [] => return None,
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    };
+    Some(format!("The screenshots come from the run: {parts}."))
 }
 
 /// `Click the **Save** button.` → `Click the Save button.` Markdown escapes stay, as the
@@ -260,6 +311,73 @@ fn unescape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn guide(steps: Vec<(ActionKind, Highlight, bool, bool)>) -> Guide {
+        let steps = steps
+            .into_iter()
+            .enumerate()
+            .map(|(i, (action, highlight, bbox, point))| {
+                let mut step = shipcased_trace::Step::default();
+                step.action = action;
+                step.highlight = highlight;
+                step.bbox = bbox.then_some(shipcased_trace::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1.0,
+                    height: 1.0,
+                });
+                step.point = point.then_some(shipcased_trace::Point { x: 0.0, y: 0.0 });
+                GuideStep {
+                    number: i + 1,
+                    screenshot: Some(format!("steps/{i}.jpg")),
+                    recorded_text: None,
+                    step,
+                }
+            })
+            .collect();
+        Guide {
+            schema_version: 1,
+            title: "T".to_owned(),
+            intro: None,
+            model: None,
+            tests: vec![GuideTest {
+                heading: "T".to_owned(),
+                test: None,
+                trace: "t.zip".to_owned(),
+                playwright_version: None,
+                browser: None,
+                has_screenshots: true,
+                steps,
+                result_screenshot: None,
+                section_headings: Default::default(),
+            }],
+            warnings: Vec::new(),
+            images: Default::default(),
+        }
+    }
+
+    #[test]
+    fn the_intro_says_what_the_marks_drawn_mean() {
+        let click = (ActionKind::Click, Highlight::Click, true, true);
+        let arrow = (ActionKind::Click, Highlight::Click, false, true);
+        let bare = (ActionKind::Press, Highlight::None, false, false);
+        let open = (ActionKind::Navigate, Highlight::None, false, false);
+        assert_eq!(
+            intro(&guide(vec![open, click])),
+            "2 steps from 1 recorded test run. The screenshots come from the run: an orange box \
+             marks the element to click or type in."
+        );
+        assert_eq!(
+            intro(&guide(vec![arrow, bare])),
+            "2 steps from 1 recorded test run. The screenshots come from the run: an orange \
+             arrow points at the spot to click or type in, and a step without a mark shows the \
+             page as it was."
+        );
+        assert!(
+            intro(&guide(vec![click, arrow]))
+                .contains("box marks the element to click or type in, and an orange arrow points")
+        );
+    }
 
     #[test]
     fn inline_markup_is_escaped_first() {

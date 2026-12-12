@@ -71,7 +71,7 @@ Step 1: Open the app.
 ### Section starting at step 2: Start a new invoice
 
 Step 2: Click the **+ New invoice** button.
-  You should see: The dialog is shown.
+  You should see: The **New invoice** dialog is shown.
 
 ### Section starting at step 3: Fill in the customer and the amount
 
@@ -104,8 +104,7 @@ Step 10: Click the **Unpaid** tab.
 
 ### Section starting at step 11: Search for a customer
 
-Step 11: Type “orbit” in the **Search customer** field.
+Step 11: Type “orbit” in the **Search customer** field, then press **Enter**.
   You should see: The **Orbit Labs** row is shown.
-Step 12: Press **Enter** in the **Search customer** field.
 
-Answer with tests 1, 2; sections with first_step 1, 2, 3, 7, 8, 9, 10, 11; steps 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12.
+Answer with tests 1, 2; sections with first_step 1, 2, 3, 7, 8, 9, 10, 11; steps 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11.

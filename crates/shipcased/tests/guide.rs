@@ -15,7 +15,7 @@ fn a_test_results_directory_gives_one_guide_for_every_trace() {
     let run = guide(&demo_results(), out.path());
     assert!(
         run.stdout
-            .contains("12 step(s) from 2 trace(s), 12 screenshot(s)"),
+            .contains("11 step(s) from 2 trace(s), 11 screenshot(s)"),
         "{run:#?}"
     );
     assert_eq!(run.stderr, "");
@@ -43,10 +43,10 @@ fn a_test_results_directory_gives_one_guide_for_every_trace() {
 
     // The HTML page stands alone: its images are embedded, not linked.
     let html = read(&out.path().join("guide.html"));
-    // 12 steps, plus the first test's end state (the second ends on its last step's picture).
+    // 11 steps, plus the first test's end state (the second ends on its last step's picture).
     assert_eq!(
         html.matches("<img src=\"data:image/jpeg;base64,").count(),
-        13
+        12
     );
     assert!(!html.contains("src=\"steps/"));
 }

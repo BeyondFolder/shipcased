@@ -9,6 +9,7 @@ use std::path::Path;
 use serde_json::Value;
 use zip::ZipArchive;
 
+use crate::snapshot::Snapshots;
 use crate::{Action, Frame, Point, Rect, Run, TraceError, title};
 
 pub(crate) type Zip = ZipArchive<BufReader<File>>;
@@ -79,6 +80,7 @@ pub(crate) fn read(path: &Path) -> Result<Run, TraceError> {
         ..Run::default()
     };
     let mut stack_files = Vec::new();
+    let mut stack_lines = Vec::new();
 
     for (context, name) in context_files.into_iter().enumerate() {
         let Some(bytes) = entry(&mut zip, name) else {
@@ -94,6 +96,12 @@ pub(crate) fn read(path: &Path) -> Result<Run, TraceError> {
                     stack_files.push(file.to_owned());
                 }
             }
+            // `[[callId, [[file, line, column, function], …]], …]`
+            for stack in value["stacks"].as_array().into_iter().flatten() {
+                for frame in stack[1].as_array().into_iter().flatten() {
+                    stack_lines.extend(frame[1].as_u64());
+                }
+            }
         }
     }
     run.actions.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -106,8 +114,11 @@ pub(crate) fn read(path: &Path) -> Result<Run, TraceError> {
         .filter(|name| name.starts_with("src/"))
         .cloned()
         .collect();
+    // A loader that runs the test file through a transpiler without source maps (Node's
+    // `--import tsx`) reports every call on the same line, so the title's line is wrong too.
+    let one_line = stack_lines.len() >= 3 && stack_lines.iter().all(|line| *line == stack_lines[0]);
     run.test = run.title.as_deref().map(|raw| {
-        title::resolve(raw, &stack_files, &sources, |name| {
+        title::resolve(raw, one_line, &stack_files, &sources, |name| {
             entry(&mut zip, name).and_then(|bytes| String::from_utf8(bytes).ok())
         })
     });
@@ -145,30 +156,23 @@ fn runner_calls(bytes: &[u8]) -> HashMap<String, RunnerCall> {
     calls
 }
 
-/// The `test.step` titles around a call, outermost first. A call in a hook gets the hook's
-/// title ("Before Hooks") when no step is closer. The walk stops after [`MAX_DEPTH`]
-/// parents, so a `parentId` cycle in a broken trace can't loop forever.
+/// The `test.step` titles around a call, outermost first. Hooks and fixtures ("Before
+/// Hooks", `beforeEach`) are the test runner's, not sections of the guide, so they give no
+/// title. The walk stops after [`MAX_DEPTH`] parents, so a `parentId` cycle in a broken
+/// trace can't loop forever.
 fn group(id: &str, runner: &HashMap<String, RunnerCall>) -> Vec<String> {
     const MAX_DEPTH: usize = 64;
     let mut path = Vec::new();
-    let mut hook = None;
     let mut current = runner.get(id).and_then(|call| call.parent.as_deref());
     for _ in 0..MAX_DEPTH {
         let Some(parent_id) = current else { break };
         let Some(parent) = runner.get(parent_id) else {
             break;
         };
-        match parent.method.as_str() {
-            "test.step" => path.push(parent.title.clone()),
-            "hook" if hook.is_none() => hook = Some(parent.title.clone()),
-            _ => {}
+        if parent.method == "test.step" {
+            path.push(parent.title.clone());
         }
         current = parent.parent.as_deref();
-    }
-    if path.is_empty()
-        && let Some(hook) = hook
-    {
-        path.push(hook);
     }
     path.reverse();
     path
@@ -181,8 +185,10 @@ fn read_context(
     run: &mut Run,
 ) {
     let mut index: HashMap<String, usize> = HashMap::new();
-    for (pos, event) in lines(bytes).enumerate() {
+    let mut snapshots = Snapshots::default();
+    for (pos, mut event) in lines(bytes).enumerate() {
         match event["type"].as_str().unwrap_or_default() {
+            "frame-snapshot" => snapshots.add(&mut event),
             "context-options" => {
                 run.playwright_version = run
                     .playwright_version
@@ -208,6 +214,13 @@ fn read_context(
                 let Some(id) = event["callId"].as_str() else {
                     continue;
                 };
+                // The runner's call shares the library call's id (Playwright 1.64 and later),
+                // or is named by its `stepId` (earlier).
+                let runner_id = runner
+                    .filter(|calls| !calls.contains_key(id))
+                    .and_then(|_| event["stepId"].as_str())
+                    .unwrap_or(id);
+                let runner_call = runner.and_then(|calls| calls.get(runner_id));
                 let action = Action {
                     call_id: id.to_owned(),
                     method: event["method"].as_str().unwrap_or_default().to_owned(),
@@ -217,10 +230,16 @@ fn read_context(
                     point: None,
                     bbox: None,
                     error: None,
-                    group: runner.map(|calls| group(id, calls)).unwrap_or_default(),
-                    runner_params: runner
-                        .and_then(|calls| calls.get(id))
-                        .map(|call| call.params.clone()),
+                    group: runner
+                        .map(|calls| group(runner_id, calls))
+                        .unwrap_or_default(),
+                    runner_params: runner_call.map(|call| call.params.clone()),
+                    title: event["title"]
+                        .as_str()
+                        .or(runner_call.map(|call| call.title.as_str()))
+                        .filter(|title| !title.is_empty())
+                        .map(str::to_owned),
+                    element: None,
                     context,
                     input_pos: pos,
                     has_input: false,
@@ -270,6 +289,12 @@ fn read_context(
             _ => {}
         }
     }
+    for &i in index.values() {
+        let action = &mut run.actions[i];
+        if action.params["selector"].is_string() {
+            action.element = snapshots.target(&action.call_id);
+        }
+    }
 }
 
 fn point(value: &Value) -> Option<Point> {
@@ -314,6 +339,37 @@ mod tests {
         };
         let runner = HashMap::from([("a".to_owned(), call("b")), ("b".to_owned(), call("a"))]);
         assert_eq!(group("a", &runner).len(), 64);
+    }
+
+    /// Before Playwright 1.64 a library call names its runner call by `stepId`. A hook's
+    /// calls ("Before Hooks") get no section title. The element a call acted on comes from
+    /// its DOM snapshot.
+    #[test]
+    fn runner_calls_are_found_by_step_id_hooks_give_no_title_and_targets_are_read() {
+        let runner = runner_calls(
+            br#"{"type":"before","callId":"hook@1","method":"hook","title":"Before Hooks"}
+{"type":"before","callId":"pw:api@2","parentId":"hook@1","method":"pw:api","title":"Navigate","params":{}}
+{"type":"before","callId":"test.step@3","method":"test.step","title":"Create the invoice"}
+{"type":"before","callId":"pw:api@4","parentId":"test.step@3","method":"pw:api","title":"Click","params":{"locator":"getByTestId('save')"}}
+"#,
+        );
+        let context = br#"{"type":"before","callId":"call@1","method":"goto","stepId":"pw:api@2","params":{"url":"/"}}
+{"type":"before","callId":"call@2","method":"click","stepId":"pw:api@4","params":{"selector":"internal:testid=[data-testid=\"save\"s]"}}
+{"type":"frame-snapshot","snapshot":{"callId":"call@2","frameId":"f","html":["BODY",{},["BUTTON",{"__playwright_target__":"call@2"},"Save"]]}}
+"#;
+        let mut run = Run::default();
+        read_context(context, 0, Some(&runner), &mut run);
+        assert_eq!(run.actions[0].group, Vec::<String>::new());
+        assert_eq!(run.actions[1].group, ["Create the invoice"]);
+        assert_eq!(
+            run.actions[1].runner_params.as_ref().unwrap()["locator"],
+            "getByTestId('save')"
+        );
+        let element = run.actions[1].element.as_ref().unwrap();
+        assert_eq!(
+            (element.tag.as_str(), element.text.as_deref()),
+            ("button", Some("Save"))
+        );
     }
 
     #[test]

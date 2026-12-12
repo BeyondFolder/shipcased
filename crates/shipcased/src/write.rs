@@ -433,6 +433,11 @@ pub fn apply(guide: &mut Guide, answer: &Answer, model: &str, keep_title: bool) 
             if let Some(heading) = answer.sections.get(&step.number) {
                 test.section_headings.insert(step.number, heading.clone());
             }
+            // A step done by a script says the recording doesn't show how; a rewording
+            // would make it read like a click or typing the run never did.
+            if step.step.action == ActionKind::Script {
+                continue;
+            }
             match reworded(step, text) {
                 Ok(()) => {
                     step.recorded_text = Some(std::mem::replace(&mut step.step.text, text.clone()))
@@ -498,4 +503,55 @@ fn bold(text: &str) -> Vec<&str> {
 
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::guide::GuideTest;
+
+    #[test]
+    fn a_script_step_keeps_its_recorded_sentence() {
+        let mut step = shipcased_trace::Step::default();
+        step.action = ActionKind::Script;
+        step.text = "Use the **Name** field. The recording doesn't show how.".to_owned();
+        let mut guide = Guide {
+            schema_version: 1,
+            title: "T".to_owned(),
+            intro: None,
+            model: None,
+            tests: vec![GuideTest {
+                heading: "T".to_owned(),
+                test: None,
+                trace: "t.zip".to_owned(),
+                playwright_version: None,
+                browser: None,
+                has_screenshots: false,
+                steps: vec![GuideStep {
+                    number: 1,
+                    screenshot: None,
+                    recorded_text: None,
+                    step,
+                }],
+                result_screenshot: None,
+                section_headings: BTreeMap::new(),
+            }],
+            warnings: Vec::new(),
+            images: BTreeMap::new(),
+        };
+        let answer = Answer {
+            title: "Add an account".to_owned(),
+            intro: "Add an account.".to_owned(),
+            tests: vec!["Add an account".to_owned()],
+            sections: BTreeMap::new(),
+            steps: vec!["Type the account's name in the **Name** field.".to_owned()],
+            release_title: "New".to_owned(),
+            items: Vec::new(),
+        };
+        let warnings = apply(&mut guide, &answer, "anthropic/canned", false);
+        assert!(warnings.is_empty());
+        let step = &guide.tests[0].steps[0];
+        assert!(step.step.text.starts_with("Use the **Name** field."));
+        assert_eq!(step.recorded_text, None);
+    }
 }

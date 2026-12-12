@@ -23,6 +23,9 @@ if [[ -n "${PAGE_URL:-}" ]]; then
 else
   footer="<sub>Usage guide: in this run's artifacts"
 fi
+if [[ -n "${VIDEO_URL:-}" ]]; then
+  footer+=" · [demo video]($VIDEO_URL): demo.mp4 with captions"
+fi
 if [[ -z "$(jq -r '.model // empty' "$INPUT_OUT/steps.json" 2>/dev/null)" ]]; then
   footer+=" · Written without a model; set \`anthropic-api-key\` to have the guide and this note written for non-technical readers."
 fi

@@ -4,7 +4,7 @@ expression: "read(&out.join(\"guide.md\"))"
 ---
 # Create an invoice and mark it as paid
 
-8 steps from 1 recorded test run. The screenshots come from the run; the highlighted box marks where to click or type.
+8 steps from 1 recorded test run.
 
 > This test's trace has no screenshots, so this part of the guide is text only.
 
@@ -22,7 +22,7 @@ You should see:
 
 You should see:
 
-- The dialog is shown.
+- The **New invoice** dialog is shown.
 
 ## Fill in the customer and the amount
 

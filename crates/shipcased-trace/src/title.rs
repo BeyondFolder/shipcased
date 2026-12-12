@@ -25,10 +25,14 @@ pub struct TestTitle {
     pub from: &'static str,
 }
 
-/// Reads the raw trace title. `stack_files` are the absolute paths in the trace's call
-/// stacks; `sources` are the `src/…` entries; `read` loads an entry.
+/// Reads the raw trace title. `one_line` says the trace puts every call on one line (a
+/// transpiling loader without source maps), so the title's line can't be trusted either: the
+/// test is then found by its names in the source, which gives its real line, or the line is
+/// left out. `stack_files` are the absolute paths in the trace's call stacks; `sources` are
+/// the `src/…` entries; `read` loads an entry.
 pub(crate) fn resolve(
     raw: &str,
+    one_line: bool,
     stack_files: &[String],
     sources: &[String],
     mut read: impl FnMut(&str) -> Option<String>,
@@ -43,16 +47,19 @@ pub(crate) fn resolve(
         _ => (None, None),
     };
 
-    if let (Some(file), Some(line)) = (&file, line)
-        && let Some(found) = from_source(file, line, stack_files, sources, &mut read)
-        && found
-            .suites
+    let joined = rest.join(" › ");
+    let names = |test: &TestTitle| {
+        test.suites
             .iter()
-            .chain([&found.name])
+            .chain([&test.name])
             .map(String::as_str)
             .collect::<Vec<_>>()
             .join(" › ")
-            == rest.join(" › ")
+    };
+    let at = if one_line { None } else { line };
+    if let Some(file) = &file
+        && let Some(found) = from_source(file, at, &joined, stack_files, sources, &mut read)
+        && names(&found) == joined
     {
         return found;
     }
@@ -63,16 +70,19 @@ pub(crate) fn resolve(
     };
     TestTitle {
         file,
-        line,
+        line: at,
         suites,
         name,
         from: "title",
     }
 }
 
+/// The test in the embedded source: the one starting on `line`, or without a line the only
+/// one whose names joined are `names`.
 fn from_source(
     file: &str,
-    line: u32,
+    line: Option<u32>,
+    names: &str,
     stack_files: &[String],
     sources: &[String],
     read: &mut impl FnMut(&str) -> Option<String>,
@@ -87,10 +97,28 @@ fn from_source(
     })?;
     let source = read(entry)?;
     let ir = assertrust_ir::parse_file(path, &source).ok()?;
-    let test = ir.tests.iter().find(|test| test.line == line)?;
+    let test = match line {
+        Some(line) => ir.tests.iter().find(|test| test.line == line)?,
+        None => {
+            let joined = |test: &&assertrust_ir::Test| {
+                test.suites
+                    .iter()
+                    .chain([&test.name])
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" › ")
+            };
+            let mut found = ir.tests.iter().filter(|test| joined(test) == names);
+            let test = found.next()?;
+            if found.next().is_some() {
+                return None;
+            }
+            test
+        }
+    };
     Some(TestTitle {
         file: Some(file.to_owned()),
-        line: Some(line),
+        line: Some(test.line),
         suites: test.suites.clone(),
         name: test.name.clone(),
         from: "source",
@@ -119,6 +147,7 @@ mod tests {
             "test.describe('Billing', () => {\n  test('pay › later', async () => {});\n});\n";
         let title = resolve(
             "a.spec.ts:2 › Billing › pay › later",
+            false,
             &[path],
             &[format!("src/{digest}.ts")],
             |_| Some(source.to_owned()),
@@ -136,6 +165,7 @@ mod tests {
             "for (const plan of ['monthly']) {\n  test(`pays ${plan}`, async () => {});\n}\n";
         let title = resolve(
             "a.spec.ts:2 › pays monthly",
+            false,
             &[path],
             &[format!("src/{digest}.ts")],
             |_| Some(source.to_owned()),
@@ -146,11 +176,32 @@ mod tests {
 
     #[test]
     fn without_the_source_the_title_is_split() {
-        let title = resolve("a.spec.ts:2 › Billing › pays", &[], &[], |_| None);
+        let title = resolve("a.spec.ts:2 › Billing › pays", false, &[], &[], |_| {
+            None
+        });
         assert_eq!(title.file.as_deref(), Some("a.spec.ts"));
         assert_eq!(title.line, Some(2));
         assert_eq!(title.suites, ["Billing"]);
         assert_eq!(title.name, "pays");
         assert_eq!(title.from, "title");
+    }
+
+    /// `NODE_OPTIONS=--import tsx` puts every call, and the title, on line 2.
+    #[test]
+    fn when_every_call_is_on_one_line_the_test_is_found_by_name_or_has_no_line() {
+        let path = "/repo/tests/a.spec.ts".to_owned();
+        let digest = sha1_smol::Sha1::from(path.as_bytes()).hexdigest();
+        let source =
+            "import { test } from '@playwright/test';\n\ntest('signs up', async () => {});\n";
+        let title = resolve(
+            "a.spec.ts:2 › signs up",
+            true,
+            std::slice::from_ref(&path),
+            &[format!("src/{digest}.ts")],
+            |_| Some(source.to_owned()),
+        );
+        assert_eq!((title.line, title.from), (Some(3), "source"));
+        let title = resolve("a.spec.ts:2 › signs up", true, &[], &[], |_| None);
+        assert_eq!((title.line, title.name.as_str()), (None, "signs up"));
     }
 }

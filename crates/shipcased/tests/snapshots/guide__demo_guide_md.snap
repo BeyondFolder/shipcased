@@ -4,7 +4,7 @@ expression: "read(&out.path().join(\"guide.md\"))"
 ---
 # Usage guide
 
-12 steps from 2 recorded test runs. The screenshots come from the run; the highlighted box marks where to click or type.
+11 steps from 2 recorded test runs. The screenshots come from the run: an orange box marks the element to click or type in.
 
 ## Create an invoice and mark it as paid
 
@@ -26,7 +26,7 @@ You should see:
 
 You should see:
 
-- The dialog is shown.
+- The **New invoice** dialog is shown.
 
 ### Fill in the customer and the amount
 
@@ -91,14 +91,10 @@ You should see:
 
 ### Search for a customer
 
-**Step 11.** Type “orbit” in the **Search customer** field.
+**Step 11.** Type “orbit” in the **Search customer** field, then press **Enter**.
 
-![Step 11: Type “orbit” in the Search customer field.](steps/11.jpg)
+![Step 11: Type “orbit” in the Search customer field, then press Enter.](steps/11.jpg)
 
 You should see:
 
 - The **Orbit Labs** row is shown.
-
-**Step 12.** Press **Enter** in the **Search customer** field.
-
-![Step 12: Press Enter in the Search customer field.](steps/12.jpg)

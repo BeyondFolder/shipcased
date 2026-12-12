@@ -25,7 +25,7 @@ use std::time::Instant;
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, RgbImage};
 use shipcased_trace::{
-    ActionKind, Point, Rect, Run, Step, find_traces, heading, read_trace, steps,
+    ActionKind, Point, Rect, Run, Step, find_traces, heading, key_label, read_trace, steps,
 };
 
 use crate::draw::{ACCENT, Kit, Page, SLOT, Typing};
@@ -147,7 +147,7 @@ pub fn make(options: &Options, narrator: Option<&mut Narrator>) -> Result<Made, 
                 if part.text.is_empty() {
                     continue;
                 }
-                match narrator.speak(&part.text) {
+                match narrator.speak(&spoken(&part.text)) {
                     Ok(speech) => *clip = speech,
                     Err(err) => {
                         failed = Some(err);
@@ -226,6 +226,19 @@ pub fn make(options: &Options, narrator: Option<&mut Narrator>) -> Result<Made, 
         render_seconds: started.elapsed().as_secs_f64(),
         warnings,
     })
+}
+
+/// A caption as it is said: symbols standing alone as a label's icon ("+ New invoice", "×
+/// Close", "Next →") are left out, as a voice reads them as words ("plus New invoice"). The
+/// captions keep them. A symbol that is part of a word or number ("+33 6 …") stays.
+fn spoken(text: &str) -> String {
+    const ICONS: [char; 18] = [
+        '+', '×', '✕', '✖', '→', '←', '↑', '↓', '•', '·', '⏎', '↵', '⌘', '✓', '✔', '★', '☆', '#',
+    ];
+    text.split(' ')
+        .filter(|word| word.is_empty() || !word.chars().all(|c| ICONS.contains(&c)))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// How long a silent scene's text takes to read: about 15 characters a second.
@@ -413,9 +426,6 @@ fn plan(
                 x: p.x * scale,
                 y: p.y * scale,
             });
-            let changed = (before != after)
-                .then(|| changed(&pictures.images[before], &pictures.images[after]))
-                .flatten();
             let typed = match step.action {
                 ActionKind::Fill | ActionKind::Type => step
                     .value
@@ -423,6 +433,26 @@ fn plan(
                     .map_or(8, |value| value.chars().count()),
                 _ => 0,
             };
+            // A field typed into whose after picture is unchanged was painted late (the
+            // screencast lagged): it would show the old text being typed. Like the guide, the
+            // step then shows only the page from before, with nothing typed into it.
+            let after = match target {
+                Some(target)
+                    if typed > 0
+                        && before != after
+                        && !changed_inside(
+                            &pictures.images[before],
+                            &pictures.images[after],
+                            target,
+                        ) =>
+                {
+                    before
+                }
+                _ => after,
+            };
+            let changed = (before != after)
+                .then(|| changed(&pictures.images[before], &pictures.images[after]))
+                .flatten();
             let sentence = written.map_or_else(|| plain(&step.text), |w| w.steps[i].clone());
             let section = written
                 .and_then(|w| w.sections.get(&section_start(&test.steps, i)))
@@ -443,7 +473,7 @@ fn plan(
                     section,
                     counter: format!("Step {} of {}", i + 1, test.steps.len()),
                     key: (step.action == ActionKind::Press)
-                        .then(|| step.value.clone())
+                        .then(|| step.value.as_deref().map(key_label))
                         .flatten(),
                     anchor: target,
                     typing: target
@@ -571,6 +601,32 @@ fn changed(before: &RgbImage, after: &RgbImage) -> Option<Rect> {
         width: f64::from(x1 - x0 + STEP),
         height: f64::from(y1 - y0 + STEP),
     })
+}
+
+/// Whether some pixels inside `target` differ clearly between the two pictures.
+fn changed_inside(before: &RgbImage, after: &RgbImage, target: Rect) -> bool {
+    if before.dimensions() != after.dimensions() {
+        return true;
+    }
+    let luma = |p: &image::Rgb<u8>| {
+        (u32::from(p.0[0]) * 3 + u32::from(p.0[1]) * 6 + u32::from(p.0[2])) / 10
+    };
+    let x0 = target.x.max(0.0) as u32;
+    let y0 = target.y.max(0.0) as u32;
+    let x1 = ((target.x + target.width).max(0.0) as u32).min(before.width());
+    let y1 = ((target.y + target.height).max(0.0) as u32).min(before.height());
+    let mut count = 0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if luma(before.get_pixel(x, y)).abs_diff(luma(after.get_pixel(x, y))) > 32 {
+                count += 1;
+                if count >= 4 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Where typing shows in a field's box, in the after picture: the box's inside, the x
@@ -793,6 +849,44 @@ fn jpeg(image: &RgbImage) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icons_standing_alone_are_not_said() {
+        assert_eq!(
+            spoken("Click the + New invoice button, then Next →."),
+            "Click the New invoice button, then Next →."
+        );
+        assert_eq!(
+            spoken("Click the + New invoice button, then Next → now."),
+            "Click the New invoice button, then Next now."
+        );
+        assert_eq!(
+            spoken("Type “+33 6 11 22 33” in the Phone field."),
+            "Type “+33 6 11 22 33” in the Phone field."
+        );
+    }
+
+    /// The screencast lagged: the after picture still shows the field as it was.
+    #[test]
+    fn a_field_unchanged_after_typing_shows_no_typing() {
+        let before = RgbImage::from_pixel(100, 50, image::Rgb([255, 255, 255]));
+        let field = Rect {
+            x: 10.0,
+            y: 10.0,
+            width: 60.0,
+            height: 20.0,
+        };
+        let mut elsewhere = before.clone();
+        for x in 80..95 {
+            elsewhere.put_pixel(x, 40, image::Rgb([0, 0, 0]));
+        }
+        assert!(!changed_inside(&before, &elsewhere, field));
+        let mut typed = before.clone();
+        for x in 15..30 {
+            typed.put_pixel(x, 20, image::Rgb([0, 0, 0]));
+        }
+        assert!(changed_inside(&before, &typed, field));
+    }
 
     #[test]
     fn the_opening_keeps_the_first_sentences_of_a_long_intro() {

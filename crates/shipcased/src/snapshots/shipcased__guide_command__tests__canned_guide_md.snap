@@ -1,11 +1,10 @@
 ---
 source: crates/shipcased/src/guide_command.rs
-assertion_line: 420
 expression: "read(&out.path().join(\"guide.md\"))"
 ---
 # Send an invoice and record its payment
 
-Create an invoice, email it to your customer and mark it as paid when the money arrives. The Unpaid tab and the search show who still owes you.
+Create an invoice, email it to your customer and mark it as paid when the money arrives. The Unpaid tab and the search show who still owes you. The screenshots come from the run: an orange box marks the element to click or type in.
 
 ## Create, send and close an invoice
 
@@ -27,7 +26,7 @@ You should see:
 
 You should see:
 
-- The dialog is shown.
+- The **New invoice** dialog is shown.
 
 ### Who pays and how much
 
@@ -92,17 +91,13 @@ You should see:
 
 ### Find a customer
 
-**Step 11.** Type “orbit” in the **Search customer** field.
+**Step 11.** Type “orbit” in the **Search customer** field and press **Enter** to search.
 
-![Step 11: Type “orbit” in the Search customer field.](steps/11.jpg)
+![Step 11: Type “orbit” in the Search customer field and press Enter to search.](steps/11.jpg)
 
 You should see:
 
 - The **Orbit Labs** row is shown.
-
-**Step 12.** Press **Enter** in the **Search customer** field to search.
-
-![Step 12: Press Enter in the Search customer field to search.](steps/12.jpg)
 
 ---
 

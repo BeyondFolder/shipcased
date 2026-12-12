@@ -172,8 +172,7 @@ mod tests {
         let texts = [
             "Open Ledgerly.",
             "Pick **Unpaid**.",
-            "Search for “orbit”.",
-            "Press **Enter**.",
+            "Search for “orbit” and press **Enter**.",
         ];
         let json = steps_json(&steps, &texts);
         std::fs::write(dir.path().join("steps.json"), json.to_string()).expect("write");
@@ -195,13 +194,13 @@ mod tests {
     fn a_guide_of_other_steps_is_not_used() {
         let steps = filter_steps();
         let dir = tempfile::tempdir().expect("temp dir");
-        let mut json = steps_json(&steps, &["a", "b", "c", "d"]);
+        let mut json = steps_json(&steps, &["a", "b", "c"]);
         json["tests"][0]["steps"][2]["selector"] = "#other".into();
         std::fs::write(dir.path().join("steps.json"), json.to_string()).expect("write");
         let err = read(dir.path(), &[&steps]).expect_err("other steps");
         assert!(err.contains("made from other traces"), "{err}");
-        let fewer = &steps[..3];
-        let json = steps_json(&steps, &["a", "b", "c", "d"]);
+        let fewer = &steps[..2];
+        let json = steps_json(&steps, &["a", "b", "c"]);
         std::fs::write(dir.path().join("steps.json"), json.to_string()).expect("write");
         assert!(read(dir.path(), &[fewer]).is_err());
     }

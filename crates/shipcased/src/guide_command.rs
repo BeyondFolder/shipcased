@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use std::collections::BTreeMap;
 
-use shipcased_trace::{FrameReader, Run, Step, find_traces, heading, read_trace, steps};
+use shipcased_trace::{FrameReader, Highlight, Run, Step, find_traces, heading, read_trace, steps};
 
-use crate::annotate::{annotate, decode};
+use crate::annotate::{annotate, decode, shows_element};
 use crate::cli::GuideArgs;
 use crate::context::Context;
 use crate::guide::{Guide, GuideStep, GuideTest, SCHEMA_VERSION};
@@ -312,8 +312,10 @@ fn build_test(
     })
 }
 
-/// Writes the step's annotated screenshot from its first non-blank frame. Returns its path
-/// relative to the output directory, and the frame used.
+/// Writes the step's annotated screenshot from its first non-blank frame, passing over one
+/// that shows only flat page where the element's box is (painted before the element
+/// appeared) when a later one shows it. Returns its path relative to the output directory,
+/// and the frame used.
 fn screenshot(
     run: &Run,
     frames: &mut FrameReader,
@@ -321,6 +323,7 @@ fn screenshot(
     shots: &mut Shots,
     name: &str,
 ) -> Result<(Option<String>, Option<usize>), String> {
+    let mut found = None;
     for &index in &step.frames {
         let frame = &run.frames[index];
         let Some(bytes) = frames.image(frame) else {
@@ -329,6 +332,21 @@ fn screenshot(
         let Some(image) = decode(&bytes) else {
             continue;
         };
+        let shown = step.highlight == Highlight::None
+            || step
+                .bbox
+                .is_none_or(|bbox| shows_element(&image, bbox, frame.width));
+        // Only the step's own frames may replace the first: a later one shows later steps.
+        let own = Some(index) == step.frame_before || Some(index) == step.frame_after;
+        if found.is_none() || (shown && own) {
+            found = Some((index, bytes, image));
+        }
+        if shown || !own {
+            break;
+        }
+    }
+    if let Some((index, bytes, image)) = found {
+        let frame = &run.frames[index];
         let encoded = annotate(
             bytes,
             image,
@@ -525,7 +543,7 @@ mod tests {
         &sha[..7]
     }
 
-    /// An answer that keeps to the demo's 2 tests, 8 titled sections and 12 steps, with
+    /// An answer that keeps to the demo's 2 tests, 8 titled sections and 11 steps, with
     /// `items` as its release note.
     fn answer(items: Value) -> Value {
         let steps = [
@@ -539,8 +557,7 @@ mod tests {
             "Click **Mark INV-1044 as paid** once the customer has paid.",
             "Open the app.",
             "Click the **Unpaid** tab to see what is still owed.",
-            "Type “orbit” in the **Search customer** field.",
-            "Press **Enter** in the **Search customer** field to search.",
+            "Type “orbit” in the **Search customer** field and press **Enter** to search.",
         ];
         let sections = [
             (1, "Open your invoices"),

@@ -1,5 +1,6 @@
-//! Drawing a step's highlight on its screenshot: the page dimmed except the target, a box
-//! around the target, and a ring where the click landed.
+//! Drawing a step's highlight on its screenshot: the page dimmed except the target and a box
+//! around it, or, when the trace recorded only where the click landed, an arrow pointing at
+//! that spot from just below it, so the label there stays readable.
 
 use std::io::Cursor;
 
@@ -31,6 +32,35 @@ pub fn decode(bytes: &[u8]) -> Option<DynamicImage> {
         high = high.max(pixel.0[0]);
     }
     (high.saturating_sub(low) >= 12).then_some(image)
+}
+
+/// Whether a frame shows something inside an element's box (`css_width` as in [`annotate`]):
+/// an element to click or type in has text, an edge or an icon. A frame painted before the
+/// element appeared (the screencast lagged) shows flat page there, and the box would mark
+/// nothing.
+pub fn shows_element(image: &DynamicImage, bbox: Rect, css_width: f64) -> bool {
+    let scale = if css_width > 0.0 {
+        f64::from(image.width()) / css_width
+    } else {
+        1.0
+    };
+    let luma = image.to_luma8();
+    let (x0, x1) = span(bbox.x * scale, (bbox.x + bbox.width) * scale, luma.width());
+    let (y0, y1) = span(
+        bbox.y * scale,
+        (bbox.y + bbox.height) * scale,
+        luma.height(),
+    );
+    let (mut low, mut high) = (u8::MAX, u8::MIN);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let value = luma.get_pixel(x, y).0[0];
+            low = low.min(value);
+            high = high.max(value);
+        }
+    }
+    // An empty box (off the picture) can't be judged: it doesn't count as flat.
+    x0 >= x1 || y0 >= y1 || high.saturating_sub(low) >= 24
 }
 
 /// Draws the highlight on a frame: `bytes` as recorded (JPEG or PNG), `image` decoded from
@@ -79,15 +109,12 @@ pub fn annotate(
                 rectangle(&mut image, grow(rect, 1.0), 1.0, WHITE);
                 rectangle(&mut image, rect, 3.0, ACCENT);
             }
-            // A ring at the click point, only when there is no box: on top of a button it
-            // would hide the button's label.
-            if highlight == Highlight::Click
-                && scaled_box.is_none()
+            // Only a point: an arrow pointing at it, its tip just below it (above, near the
+            // bottom edge), so it doesn't cover the label the click landed on.
+            if scaled_box.is_none()
                 && let Some(p) = scaled_point
             {
-                ring(&mut image, p, 15.0, 20.0, WHITE);
-                ring(&mut image, p, 16.0, 19.0, ACCENT);
-                ring(&mut image, p, 0.0, 4.5, ACCENT);
+                arrow(&mut image, p);
             }
         }
     }
@@ -151,17 +178,46 @@ fn rectangle(image: &mut RgbImage, rect: Rect, thickness: f64, color: Rgb<u8>) {
     }
 }
 
-/// Fills the pixels whose distance from `center` is between `inner` and `outer`.
-fn ring(image: &mut RgbImage, center: Point, inner: f64, outer: f64, color: Rgb<u8>) {
-    let (x0, x1) = span(center.x - outer, center.x + outer + 1.0, image.width());
-    let (y0, y1) = span(center.y - outer, center.y + outer + 1.0, image.height());
+/// How far below the point the arrow's tip stops: half a line of text and a little more.
+const ARROW_GAP: f64 = 12.0;
+/// The arrow's length, its head's length and half-widths of its head and shaft.
+const ARROW: (f64, f64, f64, f64) = (46.0, 18.0, 12.0, 4.0);
+
+/// An arrow pointing up at `point` from below it, its tip [`ARROW_GAP`] pixels away; pointing
+/// down from above when there is no room below. Orange with a white outline.
+fn arrow(image: &mut RgbImage, point: Point) {
+    let (length, head, head_half, shaft_half) = ARROW;
+    let down = point.y + ARROW_GAP + length > f64::from(image.height());
+    let direction = if down { -1.0 } else { 1.0 };
+    let tip = point.y + direction * ARROW_GAP;
+    // Distance from the tip along the arrow, and across it: inside the head or the shaft.
+    let inside = |x: f64, y: f64, grow: f64| {
+        let along = (y - tip) * direction;
+        let across = (x - point.x).abs();
+        if !(-grow..=length + grow).contains(&along) {
+            return false;
+        }
+        if along <= head {
+            across <= head_half * along / head + grow
+        } else {
+            across <= shaft_half + grow
+        }
+    };
+    let top = tip.min(tip + direction * length) - 3.0;
+    let bottom = tip.max(tip + direction * length) + 3.0;
+    let (x0, x1) = span(
+        point.x - head_half - 3.0,
+        point.x + head_half + 3.0,
+        image.width(),
+    );
+    let (y0, y1) = span(top, bottom, image.height());
     for y in y0..y1 {
         for x in x0..x1 {
-            let dx = f64::from(x) + 0.5 - center.x;
-            let dy = f64::from(y) + 0.5 - center.y;
-            let distance = (dx * dx + dy * dy).sqrt();
-            if distance >= inner && distance <= outer {
-                image.put_pixel(x, y, color);
+            let (fx, fy) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+            if inside(fx, fy, 0.0) {
+                image.put_pixel(x, y, ACCENT);
+            } else if inside(fx, fy, 2.0) {
+                image.put_pixel(x, y, WHITE);
             }
         }
     }
@@ -215,5 +271,47 @@ mod tests {
         assert_eq!(*image.get_pixel(25, 12), WHITE);
         // Far from the target, the page is dimmed.
         assert_eq!(image.get_pixel(190, 90).0[0], ((255 * DIM_KEEP) >> 8) as u8);
+    }
+
+    #[test]
+    fn a_box_over_flat_page_shows_no_element() {
+        let mut page = RgbImage::from_pixel(200, 100, WHITE);
+        let button = Rect {
+            x: 20.0,
+            y: 20.0,
+            width: 40.0,
+            height: 20.0,
+        };
+        let flat = DynamicImage::ImageRgb8(page.clone());
+        assert!(!shows_element(&flat, button, 200.0));
+        for x in 25..55 {
+            page.put_pixel(x, 30, Rgb([40, 40, 40]));
+        }
+        assert!(shows_element(&DynamicImage::ImageRgb8(page), button, 200.0));
+    }
+
+    /// A click with no box recorded: an arrow under the point, the label there untouched.
+    #[test]
+    fn a_point_without_a_box_gets_an_arrow_that_leaves_the_label_readable() {
+        let frame = png(&RgbImage::from_pixel(400, 200, WHITE));
+        let image = image::load_from_memory(&frame).unwrap();
+        let point = Point { x: 100.0, y: 50.0 };
+        let encoded = annotate(frame, image, Highlight::Click, Some(point), None, 400.0).unwrap();
+        let image = image::load_from_memory(&encoded.bytes).unwrap().to_rgb8();
+        // A label 16 pixels high centred on the point is left as it was, and so is the page.
+        for y in 42..58 {
+            for x in 60..140 {
+                assert_eq!(*image.get_pixel(x, y), WHITE, "({x}, {y})");
+            }
+        }
+        // The arrow is below it.
+        assert_eq!(*image.get_pixel(100, 50 + 12 + 20), ACCENT);
+        // Near the bottom edge it points down from above.
+        let frame = png(&RgbImage::from_pixel(400, 200, WHITE));
+        let image = image::load_from_memory(&frame).unwrap();
+        let low = Point { x: 100.0, y: 190.0 };
+        let encoded = annotate(frame, image, Highlight::Click, Some(low), None, 400.0).unwrap();
+        let image = image::load_from_memory(&encoded.bytes).unwrap().to_rgb8();
+        assert_eq!(*image.get_pixel(100, 190 - 12 - 20), ACCENT);
     }
 }

@@ -66,7 +66,7 @@ expression: "read(&out.path().join(\"steps.json\"))"
           },
           "highlight": "click",
           "expectations": [
-            "The dialog is shown."
+            "The **New invoice** dialog is shown."
           ],
           "error": null
         },
@@ -300,7 +300,7 @@ expression: "read(&out.path().join(\"steps.json\"))"
           "group": [
             "Search for a customer"
           ],
-          "text": "Type “orbit” in the **Search customer** field.",
+          "text": "Type “orbit” in the **Search customer** field, then press **Enter**.",
           "locator": "getByLabel('Search customer')",
           "selector": "internal:label=\"Search customer\"i",
           "value": "orbit",
@@ -317,30 +317,6 @@ expression: "read(&out.path().join(\"steps.json\"))"
           "expectations": [
             "The **Orbit Labs** row is shown."
           ],
-          "error": null
-        },
-        {
-          "number": 12,
-          "screenshot": "steps/12.jpg",
-          "action": "press",
-          "group": [
-            "Search for a customer"
-          ],
-          "text": "Press **Enter** in the **Search customer** field.",
-          "locator": "getByLabel('Search customer')",
-          "selector": "internal:label=\"Search customer\"i",
-          "value": "Enter",
-          "start_ms": 432.4,
-          "duration_ms": 7.2,
-          "point": null,
-          "box": {
-            "x": 1033.0,
-            "y": 227.375,
-            "width": 196.0,
-            "height": 36.296875
-          },
-          "highlight": "box",
-          "expectations": [],
           "error": null
         }
       ],
