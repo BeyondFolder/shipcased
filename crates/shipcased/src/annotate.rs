@@ -23,16 +23,8 @@ pub struct Encoded {
 }
 
 /// A frame's image, decoded, or `None` when it can't be decoded or is blank: one flat
-/// colour, as a page shows before it paints.
-pub fn decode(bytes: &[u8]) -> Option<DynamicImage> {
-    let image = image::load_from_memory(bytes).ok()?;
-    let (mut low, mut high) = (u8::MAX, u8::MIN);
-    for pixel in image.to_luma8().pixels().step_by(97) {
-        low = low.min(pixel.0[0]);
-        high = high.max(pixel.0[0]);
-    }
-    (high.saturating_sub(low) >= 12).then_some(image)
-}
+/// colour, as a page shows before it paints. The video's test, so both skip the same frames.
+pub use shipcased_video::decode_frame as decode;
 
 /// Whether a frame shows something inside an element's box (`css_width` as in [`annotate`]):
 /// an element to click or type in has text, an edge or an icon. A frame painted before the

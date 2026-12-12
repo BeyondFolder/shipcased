@@ -92,6 +92,13 @@ pub struct GuideArgs {
     #[arg(long, value_name = "URL")]
     pub base_url: Option<String>,
 
+    /// The most steps the model is asked to rewrite. Its answer has one sentence per step and
+    /// is capped in length, so a bigger guide would pay for an answer that's cut off and
+    /// thrown away: above this, the model isn't asked (a warning says so) and the text is
+    /// the plain one.
+    #[arg(long, value_name = "N", default_value_t = 200)]
+    pub max_model_steps: usize,
+
     /// Where the release note points readers for the guide. Defaults to `guide.html`, next
     /// to it.
     #[arg(long, value_name = "URL", default_value = "guide.html")]

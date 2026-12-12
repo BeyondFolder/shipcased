@@ -36,10 +36,15 @@ pub(crate) fn entry(zip: &mut Zip, name: &str) -> Option<Vec<u8>> {
 }
 
 fn lines(bytes: &[u8]) -> impl Iterator<Item = Value> + '_ {
+    events(bytes).map(|(_, event)| event)
+}
+
+/// Each event with the line it was read from.
+fn events(bytes: &[u8]) -> impl Iterator<Item = (&[u8], Value)> + '_ {
     bytes
         .split(|b| *b == b'\n')
         .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
-        .filter_map(|line| serde_json::from_slice(line).ok())
+        .filter_map(|line| Some((line, serde_json::from_slice(line).ok()?)))
 }
 
 /// One call in the test runner's own trace (`test.trace`): a `test.step`, a hook, a
@@ -186,9 +191,9 @@ fn read_context(
 ) {
     let mut index: HashMap<String, usize> = HashMap::new();
     let mut snapshots = Snapshots::default();
-    for (pos, mut event) in lines(bytes).enumerate() {
+    for (pos, (line, event)) in events(bytes).enumerate() {
         match event["type"].as_str().unwrap_or_default() {
-            "frame-snapshot" => snapshots.add(&mut event),
+            "frame-snapshot" => snapshots.add(&event, line),
             "context-options" => {
                 run.playwright_version = run
                     .playwright_version
@@ -289,11 +294,15 @@ fn read_context(
             _ => {}
         }
     }
-    for &i in index.values() {
-        let action = &mut run.actions[i];
-        if action.params["selector"].is_string() {
-            action.element = snapshots.target(&action.call_id);
-        }
+    let calls: Vec<String> = index
+        .values()
+        .map(|&i| &run.actions[i])
+        .filter(|action| action.params["selector"].is_string())
+        .map(|action| action.call_id.clone())
+        .collect();
+    let mut targets = snapshots.targets(calls.iter().map(String::as_str));
+    for (id, &i) in &index {
+        run.actions[i].element = targets.remove(id.as_str());
     }
 }
 

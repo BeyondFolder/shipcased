@@ -2,6 +2,7 @@
 //! and the voice, so a second run of the same video costs nothing.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// The narration's sample rate: what ElevenLabs' `pcm_24000` returns, on every plan.
@@ -136,6 +137,9 @@ pub struct Narrator<'a> {
     pub characters_sent: usize,
     /// Clips served from the cache.
     pub cached: usize,
+    /// The most characters the video's narration may have, cached clips included: the
+    /// lines after the one that would pass it are silent, with captions. `None`: no limit.
+    pub max_chars: Option<usize>,
 }
 
 impl<'a> Narrator<'a> {
@@ -146,6 +150,7 @@ impl<'a> Narrator<'a> {
             cache,
             characters_sent: 0,
             cached: 0,
+            max_chars: None,
         }
     }
 
@@ -182,13 +187,33 @@ impl<'a> Narrator<'a> {
 /// Writes a clip next to its final name, then renames it, so a cut-off run never leaves
 /// half a clip in the cache.
 fn store(file: &Path, speech: &[i16]) -> std::io::Result<()> {
+    let bytes: Vec<u8> = speech.iter().flat_map(|s| s.to_le_bytes()).collect();
+    write_cached(file, &bytes)
+}
+
+/// Writes a cache file whole or not at all: to a temporary name no other run uses (two runs
+/// can share a cache: a self-hosted runner, two local runs), then renamed. A reader sees the
+/// old file or the new one, never half of one, and two writers never mix their bytes.
+pub fn write_cached(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let bytes: Vec<u8> = speech.iter().flat_map(|s| s.to_le_bytes()).collect();
-    let partial = file.with_extension("partial");
-    std::fs::write(&partial, bytes)?;
-    std::fs::rename(partial, file)
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.subsec_nanos());
+    let mut name = file.file_name().unwrap_or_default().to_owned();
+    name.push(format!(
+        ".{}-{nanos}-{}.partial",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let partial = file.with_file_name(name);
+    let written = std::fs::write(&partial, bytes).and_then(|()| std::fs::rename(&partial, file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    written
 }
 
 /// Where clips are cached by default: `$XDG_CACHE_HOME/shipcased/speech`, else
@@ -236,6 +261,35 @@ mod tests {
         assert_eq!(calls.get(), 2);
         assert_eq!(narrator.characters_sent, 24);
         assert_eq!(narrator.cached, 1);
+    }
+
+    /// Two writers of the same clip at once (two runs sharing a cache): each writes its own
+    /// temporary file, so the clip is one of theirs, whole.
+    #[test]
+    fn concurrent_writes_of_a_clip_never_mix() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("clip.pcm");
+        std::thread::scope(|scope| {
+            for byte in [1u8, 2] {
+                let file = &file;
+                scope.spawn(move || {
+                    for _ in 0..50 {
+                        write_cached(file, &vec![byte; 200_000]).expect("written");
+                    }
+                });
+            }
+        });
+        let bytes = std::fs::read(&file).expect("the clip");
+        assert_eq!(bytes.len(), 200_000);
+        assert!(
+            bytes.iter().all(|b| *b == bytes[0]),
+            "two writers' bytes mixed"
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path()).expect("dir").count(),
+            1,
+            "no temporary file left"
+        );
     }
 
     #[test]

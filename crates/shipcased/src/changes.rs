@@ -198,7 +198,8 @@ impl Range {
         }
         if self.hidden_lines > 0 {
             parts.push(format!(
-                "{} line(s) that looked like a key or token, replaced",
+                "{} line(s) that looked like a private key, a token or a password, replaced \
+                 (only those shapes are found)",
                 self.hidden_lines
             ));
         }
@@ -348,11 +349,19 @@ fn pick_patches(
 }
 
 /// `patch` with each line that looks like it holds a key or token replaced, and how many.
+/// A private key is hidden whole: every line from its `-----BEGIN … KEY` to its
+/// `-----END … KEY`, as its body lines are plain base64.
 fn hide_secrets(patch: &str) -> (String, usize) {
     let mut hidden = 0;
+    let mut in_key = false;
     let mut out = String::with_capacity(patch.len());
     for line in patch.split_inclusive('\n') {
-        if looks_secret(line) {
+        let upper = line.to_ascii_uppercase();
+        let begins = upper.contains("-----BEGIN") && upper.contains("KEY");
+        let ends = upper.contains("-----END") && upper.contains("KEY");
+        let key_line = in_key || begins;
+        in_key = (in_key || begins) && !ends;
+        if key_line || looks_secret(line) {
             hidden += 1;
             let sign = line.chars().next().filter(|c| matches!(c, '+' | '-' | ' '));
             out.extend(sign);
@@ -365,8 +374,9 @@ fn hide_secrets(patch: &str) -> (String, usize) {
 }
 
 /// Whether a line of code looks like it holds a secret: a private key, a token with a
-/// well-known prefix, or a long value of letters and digits next to a word like `password`
-/// or `token`. Errs on hiding too much.
+/// well-known prefix, a password in an address (`postgres://user:pass@host`), a long line of
+/// base64 alone (a key's body, a certificate), or a long value of letters and digits next to
+/// a word like `password` or `token`. Errs on hiding too much.
 fn looks_secret(line: &str) -> bool {
     const PREFIXES: [&str; 18] = [
         "sk-",
@@ -400,7 +410,7 @@ fn looks_secret(line: &str) -> bool {
         "access_key",
     ];
     let lower = line.to_ascii_lowercase();
-    if lower.contains("private key-----") {
+    if lower.contains("private key-----") || credentials_in_address(line) || base64_only(line) {
         return true;
     }
     let words = line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'));
@@ -416,6 +426,37 @@ fn looks_secret(line: &str) -> bool {
                 && word.bytes().any(|b| b.is_ascii_digit())
                 && word.bytes().any(|b| b.is_ascii_alphabetic())
         })
+}
+
+/// Whether an address in the line carries a user and password: `scheme://user:pass@`.
+fn credentials_in_address(line: &str) -> bool {
+    line.match_indices("://").any(|(at, _)| {
+        let rest = &line[at + 3..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '"' | '\'' | '`'))
+            .unwrap_or(rest.len());
+        rest[..end].rsplit_once('@').is_some_and(|(user, _)| {
+            user.split_once(':')
+                .is_some_and(|(_, pass)| !pass.is_empty())
+        })
+    })
+}
+
+/// Whether a patch line is a long run of base64 and nothing else (quotes and a trailing
+/// comma aside): a key's or certificate's body, an encoded secret.
+fn base64_only(line: &str) -> bool {
+    let text = line
+        .strip_prefix(['+', '-', ' '])
+        .unwrap_or(line)
+        .trim()
+        .trim_matches(|c| matches!(c, '"' | '\'' | '`' | ',' | ';'));
+    text.len() >= 40
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        && text.bytes().any(|b| b.is_ascii_digit())
+        && text.bytes().any(|b| b.is_ascii_uppercase())
+        && text.bytes().any(|b| b.is_ascii_lowercase())
 }
 
 /// A release-note item the model wrote that passed the checks: its commits (full SHAs)
@@ -642,13 +683,18 @@ mod tests {
 
     #[test]
     fn lines_that_look_like_keys_are_hidden() {
-        let patch = "@@ -1 +1,4 @@\n\
-                     -const name = 'Invoices';\n\
-                     +const key = \"sk-ant-api03-abcdefghijklmnop\";\n\
-                     +password: hunter2hunter2hunter2\n\
-                     +const tokenLabel = \"Your token\";\n\
-                     +-----BEGIN RSA PRIVATE KEY-----\n";
-        let (text, hidden) = hide_secrets(patch);
+        // A key of a real provider's shape, made here so the source holds none that a secret
+        // scanner would flag.
+        let key = ["sk", "ant", "api03", "abcdefghijklmnop"].join("-");
+        let patch = format!(
+            "@@ -1 +1,4 @@\n\
+             -const name = 'Invoices';\n\
+             +const key = \"{key}\";\n\
+             +password: hunter2hunter2hunter2\n\
+             +const tokenLabel = \"Your token\";\n\
+             +-----BEGIN RSA PRIVATE KEY-----\n"
+        );
+        let (text, hidden) = hide_secrets(&patch);
         assert_eq!(hidden, 3);
         assert_eq!(
             text,
@@ -659,5 +705,35 @@ mod tests {
              +const tokenLabel = \"Your token\";\n\
              +[line hidden: it looks like a key or token]\n"
         );
+    }
+
+    /// A key inline in a source file: its base64 body lines say nothing like "key", and a
+    /// database address carries its password with no "password" word on the line.
+    #[test]
+    fn a_private_key_is_hidden_whole_and_passwords_in_addresses_too() {
+        let body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7";
+        let patch = format!(
+            "@@ -0,0 +1,9 @@\n\
+             +export const pem = `\n\
+             +-----BEGIN PRIVATE KEY-----\n\
+             +{body}\n\
+             +{body}\n\
+             +-----END PRIVATE KEY-----\n\
+             +`;\n\
+             +url: postgres://admin:S3cretPassw0rd@db.internal/app\n\
+             +{body}\n\
+             +see https://example.com/docs and user@example.com\n"
+        );
+        let (text, hidden) = hide_secrets(&patch);
+        assert_eq!(hidden, 6, "{text}");
+        for secret in ["MIIEvQ", "S3cret"] {
+            assert!(!text.contains(secret), "{text}");
+        }
+        assert!(
+            text.contains("+export const pem = `\n+[line hidden"),
+            "{text}"
+        );
+        assert!(text.contains("+`;\n"), "{text}");
+        assert!(text.contains("https://example.com/docs"), "{text}");
     }
 }

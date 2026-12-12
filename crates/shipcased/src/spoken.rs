@@ -2,8 +2,10 @@
 //! The video checks the answer ([`shipcased_video::Writer`]): keyed by section, it can't
 //! add one, and a line that fails falls back to the section's title.
 //!
-//! Answers are cached next to the narration clips, by a hash of the model and the prompt, so
-//! a rerun of the same video says the same words and ElevenLabs serves them from its cache.
+//! Answers are cached next to the narration clips, by a hash of the model, the instructions
+//! and the sections as recorded (not the guide's wording, which the guide's model writes anew
+//! on each run), so a rerun of the same tests says the same words and their clips come from
+//! the cache. The video's title is the guide's, model-written: its clip may be bought again.
 
 use std::cell::RefCell;
 use std::fmt::Write as _;
@@ -11,7 +13,7 @@ use std::path::PathBuf;
 
 use assertrust_judge::{Ask, Usage};
 use serde_json::{Value, json};
-use shipcased_video::{Section, Writer};
+use shipcased_video::{Section, Writer, write_cached};
 
 /// What the model is told about its job.
 pub const SYSTEM: &str = "\
@@ -112,13 +114,20 @@ pub struct ModelWriter<'a> {
 }
 
 impl ModelWriter<'_> {
-    fn file(&self, user: &str) -> Option<PathBuf> {
+    /// Where the answer for `sections` is cached: keyed on what was recorded, so a guide
+    /// reworded by its model on a rerun still finds it.
+    fn file(&self, sections: &[Section]) -> Option<PathBuf> {
+        let dir = self.cache.as_ref()?;
         let mut hash = sha1_smol::Sha1::new();
-        for part in [self.model.model(), SYSTEM, user] {
+        for part in [self.model.model(), SYSTEM] {
             hash.update(part.as_bytes());
             hash.update(&[0]);
         }
-        let dir = self.cache.as_ref()?;
+        for section in sections {
+            let key = format!("{} {}\n{}", section.key, section.words, section.recorded);
+            hash.update(key.as_bytes());
+            hash.update(&[0]);
+        }
         Some(dir.join(format!("{}.lines.json", hash.digest())))
     }
 }
@@ -126,7 +135,7 @@ impl ModelWriter<'_> {
 impl Writer for ModelWriter<'_> {
     fn lines(&self, title: &str, sections: &[Section]) -> Result<Vec<(usize, String)>, String> {
         let user = prompt(title, sections);
-        let file = self.file(&user);
+        let file = self.file(sections);
         if let Some(cached) = file
             .as_ref()
             .and_then(|file| std::fs::read(file).ok())
@@ -136,12 +145,12 @@ impl Writer for ModelWriter<'_> {
             return Ok(cached);
         }
         let reply = self.model.ask(SYSTEM, &user, &schema())?;
-        let lines = parse(&reply.json)?;
+        // Paid for, even when the answer can't be read.
         *self.usage.borrow_mut() = Some(reply.usage);
+        let lines = parse(&reply.json)?;
         if let Some(file) = file {
             // An answer that can't be cached is still used.
-            let _ = std::fs::create_dir_all(file.parent().unwrap_or(&file))
-                .and_then(|()| std::fs::write(&file, reply.json.to_string()));
+            let _ = write_cached(&file, reply.json.to_string().as_bytes());
         }
         Ok(lines)
     }
@@ -190,6 +199,9 @@ mod tests {
                 steps: vec!["Click the + New invoice button.".to_owned()],
                 checks: vec!["The dialog is visible.".to_owned()],
                 words: 6,
+                recorded:
+                    "Create an invoice\nStart a new invoice\nClick the **+ New invoice** button."
+                        .to_owned(),
             },
             Section {
                 key: 3,
@@ -201,6 +213,9 @@ mod tests {
                 ],
                 checks: Vec::new(),
                 words: 8,
+                recorded: "Create an invoice\n\nType “980” in the **Amount** field.\nClick the \
+                           **Create invoice** button."
+                    .to_owned(),
             },
         ]
     }
@@ -244,6 +259,43 @@ mod tests {
             "the second answer came from the cache"
         );
         assert!(again.usage.borrow().is_none());
+    }
+
+    /// The guide's model rewords the title, headings and steps on every run; the lines are
+    /// keyed on the recording, so the next run of unchanged tests buys nothing.
+    #[test]
+    fn a_reworded_guide_of_the_same_recording_reuses_the_lines() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let model = Canned {
+            answer: json!({ "lines": [
+                { "section": 1, "line": "Start a fresh invoice." },
+                { "section": 3, "line": "Add the amount and create it." },
+            ]}),
+            asked: Cell::new(0),
+        };
+        let writer = |model| ModelWriter {
+            model,
+            cache: Some(dir.path().to_owned()),
+            usage: RefCell::default(),
+        };
+        writer(&model).lines("Invoices", &sections()).unwrap();
+        let mut reworded = sections();
+        reworded[0].heading = Some("Begin an invoice".to_owned());
+        reworded[1].steps[0] = "Enter “980” as the amount.".to_owned();
+        writer(&model)
+            .lines("Bill your customers", &reworded)
+            .unwrap();
+        assert_eq!(
+            model.asked.get(),
+            1,
+            "the second answer came from the cache"
+        );
+
+        // A test that changed is asked again.
+        let mut changed = sections();
+        changed[1].recorded.push_str("\nPress **Enter**.");
+        writer(&model).lines("Invoices", &changed).unwrap();
+        assert_eq!(model.asked.get(), 2);
     }
 
     #[test]

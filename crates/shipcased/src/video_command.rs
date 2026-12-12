@@ -13,7 +13,7 @@ use shipcased_video::{
     make,
 };
 
-use crate::model;
+use crate::model::{self, ConnectError};
 use crate::spoken::ModelWriter;
 
 /// `--pace`.
@@ -95,6 +95,17 @@ pub struct VideoArgs {
     #[arg(long)]
     pub no_model: bool,
 
+    /// The most characters the narration may have (cached clips included), so a big suite
+    /// can't run up the ElevenLabs bill: past it, the rest of the video is silent, with
+    /// captions, and a warning says so.
+    #[arg(
+        long,
+        value_name = "N",
+        env = "SHIPCASED_MAX_NARRATION_CHARS",
+        default_value_t = 5000
+    )]
+    pub max_narration_chars: usize,
+
     /// The ffmpeg program that encodes the video.
     #[arg(
         long,
@@ -141,9 +152,11 @@ pub fn run(args: &VideoArgs) -> Result<(), String> {
         }
     };
     let cache = args.speech_cache.clone().or_else(default_cache);
-    let mut narrator = voice
-        .as_ref()
-        .map(|voice| Narrator::new(voice, cache.clone()));
+    let mut narrator = voice.as_ref().map(|voice| {
+        let mut narrator = Narrator::new(voice, cache.clone());
+        narrator.max_chars = Some(args.max_narration_chars);
+        narrator
+    });
 
     let model = writer_model(args);
     let writer = model.as_ref().map(|model| ModelWriter {
@@ -211,17 +224,15 @@ fn writer_model(args: &VideoArgs) -> Option<assertrust_judge::ModelJudge> {
     if args.no_model || args.guide.is_none() || args.pace != PaceArg::Brisk {
         return None;
     }
-    if let Some(name) = model::key_variable(&args.model)
-        && env::var(name).unwrap_or_default().trim().is_empty()
-    {
-        eprintln!(
-            "shipcased: no {name}, so each section of the video says its title. Set it for \
-             spoken lines written by the model."
-        );
-        return None;
-    }
     match model::connect(&args.model) {
         Ok(model) => Some(model),
+        Err(ConnectError::NoKey(name)) => {
+            eprintln!(
+                "shipcased: no {name}, so each section of the video says its title. Set it \
+                 for spoken lines written by the model."
+            );
+            None
+        }
         Err(err) => {
             eprintln!("shipcased: warning: no model for the spoken lines: {err}");
             None

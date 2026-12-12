@@ -130,6 +130,34 @@ fn a_failing_voice_gives_a_silent_video_with_a_warning() {
     assert!(made.video.is_file() && made.captions.is_file());
 }
 
+/// A narration over its character budget: the lines that fit are said, the rest of the video
+/// is silent with captions, and a warning says so.
+#[test]
+fn the_narration_stops_at_its_character_budget() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("temp dir");
+    let tone = Tone {
+        seconds_per_char: 0.03,
+    };
+    let mut narrator = Narrator::new(&tone, None);
+    narrator.max_chars = Some(60);
+    let made = make(&options(dir.path()), Some(&mut narrator), None).expect("the video");
+    assert!(made.narrated);
+    assert!(
+        narrator.characters_sent > 0 && narrator.characters_sent <= 60,
+        "{}",
+        narrator.characters_sent
+    );
+    assert!(
+        made.warnings[0].contains("longer than 60 characters (--max-narration-chars)"),
+        "{:?}",
+        made.warnings
+    );
+    assert!(made.video.is_file());
+}
+
 #[test]
 fn a_missing_ffmpeg_is_an_error_that_says_so() {
     let dir = tempfile::tempdir().expect("temp dir");

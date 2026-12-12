@@ -10,7 +10,7 @@
 //! places earlier in the same frame: a subtree that didn't change. The value of a field
 //! (`__playwright_value_`) is never read: it may be a password.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
 
 use serde_json::{Map, Value};
@@ -39,72 +39,118 @@ pub const MAX_TEXT: usize = 60;
 /// How deep a tree is walked and how many references are followed in a row: a crafted trace
 /// can't make the walk loop or overflow the stack.
 const MAX_DEPTH: usize = 400;
+/// How many nodes one snapshot's walks may visit. References can point at one subtree many
+/// times (a DAG), so a crafted trace of a few hundred bytes could otherwise make a walk take
+/// 2^n steps. A real page's DOM is far smaller.
+const MAX_VISITS: usize = 200_000;
 
-/// The snapshots of one context's event file, by frame, in the order recorded.
+/// The snapshots of one context's event file, by frame, in the order recorded: the event
+/// lines as read, parsed only when a call's target is looked up (a long test's snapshots
+/// can take hundreds of MB once parsed).
 #[derive(Default)]
-pub(crate) struct Snapshots {
-    frames: HashMap<String, Vec<Value>>,
+pub(crate) struct Snapshots<'a> {
+    frames: HashMap<String, Vec<&'a [u8]>>,
     /// For each call, its snapshots: the frame and the index in it.
     by_call: HashMap<String, Vec<(String, usize)>>,
 }
 
-impl Snapshots {
-    /// Keeps a `frame-snapshot` event's tree.
-    pub(crate) fn add(&mut self, event: &mut Value) {
-        let snapshot = &mut event["snapshot"];
+impl<'a> Snapshots<'a> {
+    /// Keeps a `frame-snapshot` event's line, to parse when needed.
+    pub(crate) fn add(&mut self, event: &Value, line: &'a [u8]) {
+        let snapshot = &event["snapshot"];
         let (Some(frame), Some(call)) = (
             snapshot["frameId"].as_str().map(str::to_owned),
             snapshot["callId"].as_str().map(str::to_owned),
         ) else {
             return;
         };
-        let trees = self.frames.entry(frame.clone()).or_default();
-        trees.push(snapshot["html"].take());
+        let lines = self.frames.entry(frame.clone()).or_default();
+        lines.push(line);
         self.by_call
             .entry(call)
             .or_default()
-            .push((frame, trees.len() - 1));
+            .push((frame, lines.len() - 1));
     }
 
-    /// The element `call` acted on, from the first of its snapshots that marks it.
-    pub(crate) fn target(&self, call: &str) -> Option<Element> {
+    /// The element each of `calls` acted on, from the first of its snapshots that marks it.
+    /// A frame's snapshots are parsed once, the first time a call needs them.
+    pub(crate) fn targets<'c>(
+        &self,
+        calls: impl IntoIterator<Item = &'c str>,
+    ) -> HashMap<&'c str, Element> {
+        let parsed: HashMap<&str, Vec<OnceCell<Value>>> = self
+            .frames
+            .iter()
+            .map(|(frame, lines)| {
+                (
+                    frame.as_str(),
+                    lines.iter().map(|_| OnceCell::new()).collect(),
+                )
+            })
+            .collect();
         let mut trees: HashMap<&str, Trees> = HashMap::new();
-        for (frame, at) in self.by_call.get(call)? {
-            let trees = trees
-                .entry(frame)
-                .or_insert_with(|| Trees::new(&self.frames[frame]));
-            if let Some(element) = trees.target(*at) {
-                return Some(element);
+        let mut found = HashMap::new();
+        for call in calls {
+            for (frame, at) in self.by_call.get(call).into_iter().flatten() {
+                let trees = trees
+                    .entry(frame)
+                    .or_insert_with(|| Trees::new(&self.frames[frame], &parsed[frame.as_str()]));
+                trees.visits.set(0);
+                if let Some(element) = trees.target(*at) {
+                    found.insert(call, element);
+                    break;
+                }
             }
         }
-        None
+        found
     }
 }
 
-/// A frame's snapshots, with each one's nodes in post-order listed on first use (what a
-/// reference counts in).
+/// A frame's snapshots, each parsed on first use, with its nodes in post-order listed on
+/// first use (what a reference counts in).
 struct Trees<'a> {
-    trees: &'a [Value],
+    lines: &'a [&'a [u8]],
+    trees: &'a [OnceCell<Value>],
     nodes: Vec<OnceCell<Vec<&'a Value>>>,
+    /// Nodes visited by the current lookup, up to [`MAX_VISITS`].
+    visits: Cell<usize>,
 }
 
 /// A node with the snapshot it belongs to, so that the references inside it resolve.
 type Node<'a> = (&'a Value, usize);
 
 impl<'a> Trees<'a> {
-    fn new(trees: &'a [Value]) -> Self {
+    fn new(lines: &'a [&'a [u8]], trees: &'a [OnceCell<Value>]) -> Self {
         Self {
+            lines,
             trees,
-            nodes: trees.iter().map(|_| OnceCell::new()).collect(),
+            nodes: lines.iter().map(|_| OnceCell::new()).collect(),
+            visits: Cell::new(0),
         }
+    }
+
+    /// Snapshot `at`'s tree (`html`), parsed from its event line.
+    fn tree(&self, at: usize) -> &'a Value {
+        self.trees[at].get_or_init(|| {
+            serde_json::from_slice::<Value>(self.lines[at])
+                .map(|mut event| event["snapshot"]["html"].take())
+                .unwrap_or_default()
+        })
     }
 
     fn nodes(&self, at: usize) -> &[&'a Value] {
         self.nodes[at].get_or_init(|| {
             let mut out = Vec::new();
-            post_order(&self.trees[at], 0, &mut out);
+            post_order(self.tree(at), 0, &mut out);
             out
         })
+    }
+
+    /// Counts a visit; false once the lookup has visited [`MAX_VISITS`] nodes.
+    fn visit(&self) -> bool {
+        let visits = self.visits.get() + 1;
+        self.visits.set(visits);
+        visits <= MAX_VISITS
     }
 
     /// Follows references until a text or element node.
@@ -121,7 +167,7 @@ impl<'a> Trees<'a> {
 
     /// The marked element of snapshot `at`.
     fn target(&self, at: usize) -> Option<Element> {
-        let root = (&self.trees[at], at);
+        let root = (self.tree(at), at);
         let (node, label) = self.find(root, &|attrs| attrs.contains_key(TARGET))?;
         let attrs = attributes(node.0)?;
         let text_of = |node: Node<'a>| clean(&self.text(node), MAX_TEXT);
@@ -174,6 +220,9 @@ impl<'a> Trees<'a> {
         // (node, depth, the closest <label> around it)
         let mut stack: Vec<(Node<'a>, usize, Option<Node<'a>>)> = vec![(root, 0, None)];
         while let Some((node, depth, label)) = stack.pop() {
+            if !self.visit() {
+                return None;
+            }
             let Some(node) = self.resolve(node) else {
                 continue;
             };
@@ -203,7 +252,7 @@ impl<'a> Trees<'a> {
         let mut out = String::new();
         let mut stack: Vec<(Node<'a>, usize)> = vec![(node, 0)];
         while let Some((node, depth)) = stack.pop() {
-            if out.len() > 4 * MAX_TEXT {
+            if out.len() > 4 * MAX_TEXT || !self.visit() {
                 break;
             }
             let Some(node) = self.resolve(node) else {
@@ -293,37 +342,48 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn snapshots(trees: &[(&str, Value)]) -> Snapshots {
+    /// The element `call` acted on, in snapshots of one frame.
+    fn target(trees: &[(&str, Value)], call: &str) -> Option<Element> {
+        let events: Vec<Value> = trees
+            .iter()
+            .map(|(call, html)| {
+                json!({
+                    "type": "frame-snapshot",
+                    "snapshot": { "callId": call, "frameId": "frame@1", "html": html }
+                })
+            })
+            .collect();
+        let lines: Vec<Vec<u8>> = events
+            .iter()
+            .map(|event| serde_json::to_vec(event).unwrap())
+            .collect();
         let mut snapshots = Snapshots::default();
-        for (call, html) in trees {
-            snapshots.add(&mut json!({
-                "type": "frame-snapshot",
-                "snapshot": { "callId": call, "frameId": "frame@1", "html": html }
-            }));
+        for (event, line) in events.iter().zip(&lines) {
+            snapshots.add(event, line);
         }
-        snapshots
+        snapshots.targets([call]).remove(call)
     }
 
     #[test]
     fn the_marked_element_gives_its_tag_label_and_text() {
-        let snapshots = snapshots(&[(
+        let trees = [(
             "call@1",
             json!(["HTML", {}, ["BODY", {},
                 ["BUTTON", {"type": "button", "data-testid": "skip-anyway", "__playwright_target__": "call@1"},
                     ["SPAN", {}, "Skip"], ["SPAN", {}, "any\u{200b}way"]],
                 ["BUTTON", {}, "Other"]]]),
-        )]);
-        let element = snapshots.target("call@1").unwrap();
+        )];
+        let element = target(&trees, "call@1").unwrap();
         assert_eq!(element.tag, "button");
         assert_eq!(element.text.as_deref(), Some("Skip anyway"));
         assert_eq!(element.input_type.as_deref(), Some("button"));
-        assert_eq!(snapshots.target("call@2"), None);
+        assert_eq!(target(&trees, "call@2"), None);
     }
 
     #[test]
     fn references_to_earlier_snapshots_are_followed() {
         // Post-order nodes of the first tree: 0 "Create", 1 SPAN, 2 BUTTON, 3 BODY.
-        let snapshots = snapshots(&[
+        let trees = [
             (
                 "call@1",
                 json!(["BODY", {}, ["BUTTON", {}, ["SPAN", {}, "Create"]]]),
@@ -332,22 +392,22 @@ mod tests {
                 "call@2",
                 json!(["BODY", {}, ["BUTTON", {"__playwright_target__": ""}, [[1, 1]]]]),
             ),
-        ]);
-        let element = snapshots.target("call@2").unwrap();
+        ];
+        let element = target(&trees, "call@2").unwrap();
         assert_eq!(element.text.as_deref(), Some("Create"));
     }
 
     #[test]
     fn a_field_is_named_by_its_label_and_never_by_its_value() {
-        let snapshots = snapshots(&[(
+        let trees = [(
             "call@1",
             json!(["BODY", {},
                 ["LABEL", {"for": "e"}, "Email address"],
                 ["INPUT", {"id": "e", "__playwright_value_": "hunter2", "type": "Password", "__playwright_target__": ""}],
                 ["SPAN", {"id": "l"}, "Amount"],
                 ["LABEL", {}, "Note", ["INPUT", {}]]]),
-        )]);
-        let element = snapshots.target("call@1").unwrap();
+        )];
+        let element = target(&trees, "call@1").unwrap();
         assert_eq!(element.label.as_deref(), Some("Email address"));
         assert_eq!(element.input_type.as_deref(), Some("password"));
         assert_eq!(element.text, None);
@@ -356,10 +416,24 @@ mod tests {
 
     #[test]
     fn a_reference_cycle_ends() {
-        let snapshots = snapshots(&[(
+        let trees = [(
             "call@1",
             json!(["BODY", {"__playwright_target__": ""}, [[0, 0]]]),
-        )]);
-        assert_eq!(snapshots.target("call@1").unwrap().text, None);
+        )];
+        assert_eq!(target(&trees, "call@1").unwrap().text, None);
+    }
+
+    /// Each snapshot points twice at the one before (`dag.py` in the review): without a bound,
+    /// the walk takes 2^n steps. 40 snapshots end at once.
+    #[test]
+    fn a_snapshot_dag_is_walked_in_bounded_time() {
+        let mut trees = vec![("call@1", json!(["DIV", {}, "x"]))];
+        for k in 1..40 {
+            let r = if k == 1 { 1 } else { 0 };
+            trees.push(("call@1", json!(["DIV", {}, [[1, r]], [[1, r]]])));
+        }
+        let start = std::time::Instant::now();
+        assert_eq!(target(&trees, "call@1"), None);
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 }

@@ -145,10 +145,16 @@ pub struct Proposed {
     pub tests: Vec<u64>,
 }
 
-/// Asks `model` and checks its answer against the guide. Also returns what asking cost.
-pub fn ask(model: &dyn Ask, guide: &Guide, context: &Context) -> Result<(Answer, Usage), String> {
+/// Asks `model` and checks its answer against the guide. An error when the request failed;
+/// otherwise the checked answer (or why it can't be used) and what asking cost, paid either
+/// way.
+pub fn ask(
+    model: &dyn Ask,
+    guide: &Guide,
+    context: &Context,
+) -> Result<(Result<Answer, String>, Usage), String> {
     let reply = model.ask(SYSTEM, &prompt(guide, context), &schema())?;
-    Ok((parse(&reply.json, guide)?, reply.usage))
+    Ok((parse(&reply.json, guide), reply.usage))
 }
 
 /// The sections a model heads: those with `test.step` titles, by their first step.
@@ -396,25 +402,8 @@ fn strings(value: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// What in `text` isn't plain prose: a link or address, an image, HTML or an @mention.
-pub(crate) fn markup(text: &str) -> Option<&'static str> {
-    let lower = text.to_lowercase();
-    if lower.contains("://") || lower.contains("www.") || lower.contains("mailto:") {
-        Some("an address")
-    } else if text.contains("](") || text.contains("![") {
-        Some("a link or image")
-    } else if text.contains('<') {
-        Some("HTML")
-    } else if text
-        .split('@')
-        .skip(1)
-        .any(|rest| rest.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '-'))
-    {
-        Some("an @mention")
-    } else {
-        None
-    }
-}
+/// What in `text` isn't plain prose: the check shared with the video's spoken lines.
+pub(crate) use shipcased_trace::markup;
 
 /// Puts the answer's text into the guide. `keep_title` keeps a title the user gave.
 /// Returns a warning for each step that kept its recorded sentence.

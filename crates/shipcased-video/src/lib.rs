@@ -21,15 +21,17 @@ mod lines;
 mod speech;
 mod timeline;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Instant;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, RgbImage};
 use shipcased_trace::{
-    ActionKind, Point, Rect, Run, Step, find_traces, heading, key_label, read_trace, steps,
+    ActionKind, Passing, Point, Rect, Run, Step, heading, key_label, passing_runs,
 };
 
 use crate::draw::{ACCENT, Kit, Page, SLOT, Typing};
@@ -40,7 +42,7 @@ pub use crate::guide::plain;
 pub use crate::lines::{MAX_WORDS, Section, Writer};
 pub use crate::speech::{
     DEFAULT_VOICE, DEFAULT_VOICE_MODEL, ElevenLabs, Narrator, SAMPLE_RATE, Tone, Voice,
-    default_cache,
+    default_cache, write_cached,
 };
 
 /// What to make the video from, and where to write it.
@@ -238,8 +240,20 @@ pub fn make(
     let narrated = match narrator {
         Some(narrator) => {
             let mut failed = None;
+            let mut chars = 0;
             for (line, clip) in lines.iter().zip(clips.iter_mut()) {
-                match narrator.speak(&spoken(&line.text)) {
+                let text = spoken(&line.text);
+                chars += text.chars().count();
+                if let Some(max) = narrator.max_chars.filter(|max| chars > *max) {
+                    warnings.push(format!(
+                        "the narration would be longer than {max} characters \
+                         (--max-narration-chars), so the video is silent, with captions, from \
+                         “{}” on",
+                        line.text
+                    ));
+                    break;
+                }
+                match narrator.speak(&text) {
                     Ok(speech) => *clip = trim_silence(speech),
                     Err(err) => {
                         failed = Some(err);
@@ -263,7 +277,8 @@ pub fn make(
         .map(|(line, clip)| Said {
             first: line.first,
             count: line.count,
-            seconds: if narrated {
+            // A line past the narration's budget has no clip: it is read, not said.
+            seconds: if narrated && !clip.is_empty() {
                 clip.len() as f64 / f64::from(SAMPLE_RATE)
             } else {
                 options.pace.reading_time(&line.text)
@@ -396,7 +411,8 @@ fn say(
             Some(Ok(answer)) => lines::check(&sections, answer, warnings),
             Some(Err(err)) => {
                 warnings.push(format!(
-                    "the model didn't write the spoken lines, so each section says its title:                      {err}"
+                    "the model didn't write the spoken lines, so each section says its title: \
+                     {err}"
                 ));
                 vec![None; groups.len()]
             }
@@ -536,43 +552,13 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|err| format!("couldn't write {}: {err}", path.display()))
 }
 
-/// The passing tests' runs and steps, as `shipcased guide` reads them: a failed test is
-/// left out with a warning.
+/// The passing tests' runs and steps, read as `shipcased guide` reads them (the same
+/// function), so the guide's text matches.
 fn read_tests(options: &Options, warnings: &mut Vec<String>) -> Result<Vec<Test>, String> {
-    let traces = find_traces(&options.trace).map_err(|err| err.to_string())?;
-    if traces.is_empty() {
-        return Err(format!(
-            "no trace zips under {}. Run the tests with `trace: 'on'` in playwright.config.",
-            options.trace.display()
-        ));
-    }
-    let mut tests = Vec::new();
-    for path in &traces {
-        let label = path
-            .strip_prefix(&options.trace)
-            .ok()
-            .filter(|rest| !rest.as_os_str().is_empty())
-            .unwrap_or(path)
-            .display()
-            .to_string();
-        match read_trace(path) {
-            Ok(run) => match &run.failure {
-                Some(why) => warnings.push(format!(
-                    "skipped {label}: the test failed ({why}), so its steps don't show a \
-                     working flow"
-                )),
-                None => {
-                    let steps = steps(&run, options.base_url.as_deref());
-                    if steps.is_empty() {
-                        warnings.push(format!("skipped {label}: no steps"));
-                    } else {
-                        tests.push(Test { run, steps, label });
-                    }
-                }
-            },
-            Err(err) => warnings.push(format!("skipped a trace: {err}")),
-        }
-    }
+    let tests: Vec<Test> = passing_runs(&options.trace, options.base_url.as_deref(), warnings)?
+        .into_iter()
+        .map(|Passing { run, steps, label }| Test { run, steps, label })
+        .collect();
     if tests.is_empty() {
         return Err(format!(
             "no passing test to make a video from:\n{}",
@@ -582,18 +568,46 @@ fn read_tests(options: &Options, warnings: &mut Vec<String>) -> Result<Vec<Test>
     Ok(tests)
 }
 
-/// The decoded pictures, shared by the steps that show them.
+/// The pictures the steps show, shared by the steps that show them. Kept as recorded (JPEG
+/// or PNG bytes) and decoded when drawn, a few at a time: a long suite has a thousand
+/// pictures, 2.7 MB each once decoded at 1280×720.
 #[derive(Default)]
 struct Pictures {
-    images: Vec<RgbImage>,
+    /// Each picture's bytes; `None` for the empty page shown when a step has none.
+    encoded: Vec<Option<Vec<u8>>>,
     /// By test and frame index; `None` for a blank or unreadable frame.
     index: HashMap<(usize, usize), Option<usize>>,
+    /// The pictures decoded last, newest last: a scene draws two, the next often one of them.
+    decoded: RefCell<Vec<(usize, Rc<RgbImage>)>>,
 }
 
 impl Pictures {
-    fn add(&mut self, image: RgbImage) -> usize {
-        self.images.push(image);
-        self.images.len() - 1
+    /// How many decoded pictures are kept.
+    const KEEP: usize = 4;
+
+    /// Adds a picture: `None` for the empty page.
+    fn add(&mut self, bytes: Option<Vec<u8>>) -> usize {
+        self.encoded.push(bytes);
+        self.encoded.len() - 1
+    }
+
+    /// Picture `i`, decoded.
+    fn get(&self, i: usize) -> Rc<RgbImage> {
+        let mut decoded = self.decoded.borrow_mut();
+        if let Some(at) = decoded.iter().position(|(j, _)| *j == i) {
+            let found = decoded.remove(at);
+            decoded.push(found);
+        } else {
+            let image = self.encoded[i]
+                .as_deref()
+                .and_then(decode)
+                .unwrap_or_else(empty_page);
+            if decoded.len() == Self::KEEP {
+                decoded.remove(0);
+            }
+            decoded.push((i, Rc::new(image)));
+        }
+        Rc::clone(&decoded.last().expect("just added").1)
     }
 }
 
@@ -643,8 +657,8 @@ fn plan(
             }
             let found = frames
                 .image(&test.run.frames[frame])
-                .and_then(|bytes| decode(&bytes))
-                .map(|image| pictures.add(image));
+                .filter(|bytes| decode(bytes).is_some())
+                .map(|bytes| pictures.add(Some(bytes)));
             pictures.index.insert((t, frame), found);
             found
         };
@@ -708,6 +722,7 @@ fn plan(
                         .flat_map(|step| step.expectations.iter().map(|line| plain(line)))
                         .collect(),
                     words: lines::budget(count),
+                    recorded: recorded(&test.run, &test.steps[start..start + count]),
                 },
             }),
         );
@@ -726,13 +741,14 @@ fn plan(
                 (Some(before), Some(after)) => (before, after),
                 (Some(one), None) | (None, Some(one)) => (one, one),
                 (None, None) => {
-                    let one = last.unwrap_or_else(|| pictures.add(empty_page()));
+                    let one = last.unwrap_or_else(|| pictures.add(None));
                     (one, one)
                 }
             };
             last = Some(after);
 
-            let image = &pictures.images[before];
+            let (before_image, after_image) = (pictures.get(before), pictures.get(after));
+            let image = &before_image;
             let size = Size {
                 width: f64::from(image.width()),
                 height: f64::from(image.height()),
@@ -769,18 +785,14 @@ fn plan(
                 Some(target)
                     if typed > 0
                         && before != after
-                        && !changed_inside(
-                            &pictures.images[before],
-                            &pictures.images[after],
-                            target,
-                        ) =>
+                        && !changed_inside(&before_image, &after_image, target) =>
                 {
                     before
                 }
                 _ => after,
             };
             let changed = (before != after)
-                .then(|| changed(&pictures.images[before], &pictures.images[after]))
+                .then(|| changed(&before_image, &after_image))
                 .flatten();
             let sentence = written.map_or_else(|| plain(&step.text), |w| w.steps[i].clone());
             let section = written
@@ -808,7 +820,7 @@ fn plan(
                     anchor: target,
                     typing: target
                         .filter(|_| typed > 0 && before != after)
-                        .and_then(|box_| typed_field(&pictures.images[after], box_)),
+                        .and_then(|box_| typed_field(&after_image, box_)),
                 },
                 text: sentence,
             });
@@ -860,6 +872,25 @@ fn sections(groups: &[&[String]]) -> Vec<(usize, usize, bool)> {
             out.push((start, end - start, true));
         }
         start = end;
+    }
+    out
+}
+
+/// A section as the trace recorded it (see [`Section::recorded`]): its test's name, its
+/// `test.step` titles, and its steps' plain sentences and checks, one per line.
+fn recorded(run: &Run, steps: &[Step]) -> String {
+    let mut out = test_heading(run);
+    if let Some(step) = steps.first() {
+        out.push('\n');
+        out.push_str(&step.group.join(" › "));
+    }
+    for step in steps {
+        out.push('\n');
+        out.push_str(&step.text);
+        for check in &step.expectations {
+            out.push_str("\n  ");
+            out.push_str(check);
+        }
     }
     out
 }
@@ -919,16 +950,26 @@ fn sentence_join(title: &str, intro: &str) -> String {
     format!("{title}{stop} {intro}")
 }
 
-/// A frame's image, or `None` when it can't be decoded or is blank (one flat colour, as a
-/// page shows before it paints). The same test as the guide's.
-fn decode(bytes: &[u8]) -> Option<RgbImage> {
+/// A frame's image, decoded, or `None` when it can't be decoded or is blank: one flat
+/// colour, as a page shows before it paints. The guide skips the same frames.
+pub fn decode_frame(bytes: &[u8]) -> Option<DynamicImage> {
     let image = image::load_from_memory(bytes).ok()?;
     let (mut low, mut high) = (u8::MAX, u8::MIN);
     for pixel in image.to_luma8().pixels().step_by(97) {
         low = low.min(pixel.0[0]);
         high = high.max(pixel.0[0]);
     }
-    (high.saturating_sub(low) >= 12).then(|| image.into_rgb8())
+    (high.saturating_sub(low) >= 12).then_some(image)
+}
+
+/// [`decode_frame`], as RGB.
+fn decode(bytes: &[u8]) -> Option<RgbImage> {
+    decode_frame(bytes).map(DynamicImage::into_rgb8)
+}
+
+/// A pixel's brightness, 0 to 255.
+fn luma(p: &image::Rgb<u8>) -> u32 {
+    (u32::from(p.0[0]) * 3 + u32::from(p.0[1]) * 6 + u32::from(p.0[2])) / 10
 }
 
 /// A placeholder for a step with no screenshot.
@@ -945,9 +986,6 @@ fn changed(before: &RgbImage, after: &RgbImage) -> Option<Rect> {
     }
     const STEP: u32 = 3;
     let (width, height) = before.dimensions();
-    let luma = |p: &image::Rgb<u8>| {
-        (u32::from(p.0[0]) * 3 + u32::from(p.0[1]) * 6 + u32::from(p.0[2])) / 10
-    };
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
     let mut count = 0;
     for y in (0..height).step_by(STEP as usize) {
@@ -974,9 +1012,6 @@ fn changed_inside(before: &RgbImage, after: &RgbImage, target: Rect) -> bool {
     if before.dimensions() != after.dimensions() {
         return true;
     }
-    let luma = |p: &image::Rgb<u8>| {
-        (u32::from(p.0[0]) * 3 + u32::from(p.0[1]) * 6 + u32::from(p.0[2])) / 10
-    };
     let x0 = target.x.max(0.0) as u32;
     let y0 = target.y.max(0.0) as u32;
     let x1 = ((target.x + target.width).max(0.0) as u32).min(before.width());
@@ -1045,7 +1080,8 @@ fn render(
 ) -> Result<(), String> {
     let kit = Kit::new();
     let timing = options.pace.timing();
-    let backdrop = pictures.images.first();
+    let backdrop = (!pictures.encoded.is_empty()).then(|| pictures.get(0));
+    let backdrop = backdrop.as_deref();
     let mut encoder = encode::Encoder::start(&options.ffmpeg, wav, video)?;
     let mut previous: Option<RgbImage> = None;
     let mut fade = RgbImage::new(draw::WIDTH, draw::HEIGHT);
@@ -1056,7 +1092,7 @@ fn render(
                 label,
                 heading,
                 backdrop,
-            } => Some(kit.test_card(backdrop.map(|i| &pictures.images[i]), label, heading)),
+            } => Some(kit.test_card(backdrop.map(|i| pictures.get(i)).as_deref(), label, heading)),
             Look::End { title, summary } => Some(kit.end_card(backdrop, title, summary)),
             Look::Step { .. } => None,
         };
@@ -1137,8 +1173,8 @@ fn step_frame(
     draw::page(
         frame,
         &Page {
-            before: &pictures.images[*before],
-            after: &pictures.images[*after],
+            before: &pictures.get(*before),
+            after: &pictures.get(*after),
             mix,
             typing,
             camera,
@@ -1292,6 +1328,27 @@ mod tests {
             typed.put_pixel(x, 20, image::Rgb([0, 0, 0]));
         }
         assert!(changed_inside(&before, &typed, field));
+    }
+
+    /// A long suite's pictures stay encoded; only the last few drawn are decoded.
+    #[test]
+    fn pictures_are_kept_encoded_and_decoded_a_few_at_a_time() {
+        let mut pictures = Pictures::default();
+        for shade in 0..20u8 {
+            let mut image = RgbImage::from_pixel(64, 36, image::Rgb([shade, 0, 0]));
+            image.put_pixel(0, 0, image::Rgb([255, 255, 255]));
+            pictures.add(Some(jpeg(&image).unwrap()));
+        }
+        let empty = pictures.add(None);
+        for i in 0..20 {
+            assert_eq!(pictures.get(i).dimensions(), (64, 36));
+            assert!(pictures.decoded.borrow().len() <= Pictures::KEEP);
+        }
+        // The last one decoded is served again without decoding.
+        let again = pictures.get(19);
+        assert!(Rc::ptr_eq(&again, &pictures.get(19)));
+        assert_eq!(pictures.get(empty).dimensions(), (1280, 720));
+        assert_eq!(pictures.decoded.borrow().len(), Pictures::KEEP);
     }
 
     #[test]

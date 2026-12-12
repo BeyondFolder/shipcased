@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use shipcased_trace::escape_markdown;
+use shipcased_trace::{escape_markdown, markup};
 
 use crate::changes::{Item, Range, Since};
 use crate::context::{Context, first_chars};
@@ -60,12 +60,16 @@ pub fn written(
 }
 
 /// The release note without a model: the pull request's title (or the guide's), the first
-/// paragraph of its description, and what the recorded tests do.
+/// paragraph of its description when it is plain prose, and what the recorded tests do.
 pub fn plain(guide: &Guide, context: &Context, link: &str) -> String {
     let mut out = String::new();
     let title = context.pr_title.as_deref().unwrap_or(&guide.title);
     let _ = writeln!(out, "## {}\n", escape_markdown(title.trim()));
-    if let Some(summary) = context.pr_body.as_deref().and_then(summary) {
+    // Copied as written, so left out unless it is plain prose: a link, an image, HTML, a
+    // ping or a GitHub reference would go into the job summary and the comment.
+    if let Some(summary) = context.pr_body.as_deref().and_then(summary)
+        && markup(&summary).is_none()
+    {
         let _ = writeln!(out, "{summary}\n");
     }
     out.push_str("What you can do:\n\n");
@@ -139,6 +143,42 @@ mod tests {
             "Customers can now mark an invoice as paid.\nIt shows in the list."
         );
         assert_eq!(summary("<!-- only a hint -->\n## Summary\n"), None);
+    }
+
+    /// Without a model (`--no-model`, a fork, a failed request) the description's paragraph
+    /// is copied as written: one with a link, an image, HTML, a ping or a reference is left
+    /// out of the note, the job summary and the comment.
+    #[test]
+    fn a_description_that_is_not_plain_prose_is_left_out() {
+        let guide = Guide {
+            schema_version: 1,
+            title: "Invoices".to_owned(),
+            intro: None,
+            model: None,
+            tests: Vec::new(),
+            warnings: Vec::new(),
+            images: Default::default(),
+        };
+        let note = |body: &str| {
+            let context = Context {
+                pr_title: Some("Pay invoices".to_owned()),
+                pr_body: Some(body.to_owned()),
+                range: None,
+            };
+            plain(&guide, &context, "guide.html")
+        };
+        for body in [
+            "See [our offer](https://evil.example/x).",
+            "Look <img src=\"https://evil.example/p.gif\">",
+            "Thanks @someone.",
+            "Like acme/other#12.",
+        ] {
+            let note = note(body);
+            for left_out in ["evil", "@someone", "#12"] {
+                assert!(!note.contains(left_out), "{note}");
+            }
+        }
+        assert!(note("Customers can mark an invoice as paid.").contains("Customers can mark"));
     }
 
     #[test]

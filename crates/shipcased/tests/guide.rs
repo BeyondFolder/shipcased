@@ -274,6 +274,50 @@ fn a_failed_test_is_left_out_and_only_the_last_retry_counts() {
     assert!(run.stderr.contains("no passing test"), "{run:#?}");
 }
 
+/// A test with no user steps (an API-only test: `request.get(…)`) is left out, as the video
+/// leaves it out, so a guide's `steps.json` still matches the video's tests.
+#[test]
+fn a_test_with_no_user_steps_is_left_out_as_the_video_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let results = dir.path().join("test-results");
+    fs::create_dir_all(results.join("create-chromium")).unwrap();
+    fs::copy(
+        create_invoice_trace(),
+        results.join("create-chromium/trace.zip"),
+    )
+    .unwrap();
+    let filter =
+        demo_results().join("invoices-filter-to-see-only-unpaid-invoices-chromium/trace.zip");
+    // Every user action becomes a call that isn't a step (`nosteps.py` in the review).
+    edit_trace(
+        &filter,
+        &results.join("api-chromium/trace.zip"),
+        |name, bytes| {
+            if name != "1-trace.trace" {
+                return Some(bytes);
+            }
+            let mut text = String::from_utf8(bytes).unwrap();
+            for method in ["goto", "click", "fill", "press"] {
+                text = text.replace(
+                    &format!(r#""method":"{method}""#),
+                    r#""method":"waitForSelector""#,
+                );
+            }
+            Some(text.into_bytes())
+        },
+    );
+    let out = dir.path().join("out");
+    let run = guide(&results, &out);
+    assert!(
+        run.stderr
+            .contains("skipped api-chromium/trace.zip: it has no user steps"),
+        "{run:#?}"
+    );
+    let tests = steps_json(&out)["tests"].as_array().unwrap().clone();
+    assert_eq!(tests.len(), 1);
+    assert_eq!(tests[0]["trace"], "create-chromium/trace.zip");
+}
+
 #[test]
 fn what_is_typed_in_a_secret_field_is_never_written() {
     let dir = tempfile::tempdir().unwrap();

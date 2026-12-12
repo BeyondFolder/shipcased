@@ -23,6 +23,11 @@ pub struct Section {
     pub checks: Vec<String>,
     /// The most words its line should have, to be said over its steps.
     pub words: usize,
+    /// The section as recorded: its test's name, `test.step` title, step sentences and
+    /// checks from the trace, not the guide's rewording (which a model writes anew on each
+    /// run). A writer that caches its lines keys them on this, so an unchanged test says the
+    /// same words, and its clips come from the cache.
+    pub recorded: String,
 }
 
 /// Writes one spoken line per section: `(key, line)` pairs.
@@ -83,12 +88,16 @@ pub fn check(
     lines
 }
 
-/// Whether a line is a short sentence of plain prose: no link, address, markup, code or
-/// @mention, at most [`MAX_WORDS`] words.
+/// Whether a line is a short sentence of plain prose, at most [`MAX_WORDS`] words: the
+/// guide's check ([`shipcased_trace::markup`]: no address, link, HTML, @mention or GitHub
+/// reference), and, as it is said aloud, no Markdown or symbols a voice would read out.
 fn plain_line(line: &str) -> bool {
     let words = line.split_whitespace().count();
-    let marks = ["://", "www.", "**", "`", "<", ">", "[", "]", "@", "#", "|"];
-    words > 0 && words <= MAX_WORDS && !marks.iter().any(|mark| line.contains(mark))
+    let marks = ["**", "`", ">", "[", "]", "#", "|"];
+    words > 0
+        && words <= MAX_WORDS
+        && shipcased_trace::markup(line).is_none()
+        && !marks.iter().any(|mark| line.contains(mark))
 }
 
 #[cfg(test)]
@@ -109,6 +118,7 @@ mod tests {
             steps: vec!["Open the app.".to_owned()],
             checks: Vec::new(),
             words: budget(1),
+            recorded: String::new(),
         })
         .collect()
     }
@@ -164,6 +174,7 @@ mod tests {
             "Click **Save**.",
             "Ask @support.",
             "<b>Bold</b>",
+            "Fixed in acme/other#12.",
             " ",
         ] {
             let mut warnings = Vec::new();

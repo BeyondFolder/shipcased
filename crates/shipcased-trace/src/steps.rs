@@ -197,6 +197,21 @@ pub fn steps(run: &Run, base_url: Option<&str>) -> Vec<Step> {
         if let Some((previous, ActionKind::Click)) = previous {
             take_click_point(&mut step, &run.actions[previous[0]]);
         }
+        // Typing with no target (`keyboard.type`) goes into the field the step before (a
+        // click, a fill, a key pressed in it) or a `focus` since chose: a secret there is left
+        // out like a `fill` into it.
+        if kind.typing() && step.selector.is_none() && step.value.is_some() {
+            let clicked = previous.map(|(calls, _)| &run.actions[calls[calls.len() - 1]]);
+            let focus = focused(run, calls[0], previous.map(|(calls, _)| calls[0]));
+            if clicked
+                .into_iter()
+                .chain(focus)
+                .any(|field| field.context == action.context && looks_secret(field))
+            {
+                step.value = None;
+                step.text = sentence(*kind, None, None, false);
+            }
+        }
         if step.selector.is_none()
             && *kind == ActionKind::Press
             && let Some(focus) = focused(run, calls[0], previous.map(|(calls, _)| calls[0]))
@@ -850,6 +865,22 @@ fn looks_secret(action: &Action) -> bool {
         text.push(' ');
         text.push_str(locator);
     }
+    // The names the page gives the element (what the guide may call it): its label
+    // (`aria-label` included), placeholder, title and text.
+    if let Some(element) = &action.element {
+        for name in [
+            &element.label,
+            &element.placeholder,
+            &element.title,
+            &element.text,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            text.push(' ');
+            text.push_str(name);
+        }
+    }
     // Words, split at punctuation and camelCase: `apiKey` → `api`, `key`.
     let mut words: Vec<String> = Vec::new();
     let mut word = String::new();
@@ -931,7 +962,7 @@ fn absolute_url(base: Option<&str>, url: &str) -> String {
     let Some(base) = base else {
         return url.to_owned();
     };
-    if url.contains("://") {
+    if url::has_scheme(url) {
         return url.to_owned();
     }
     let origin_end = base
@@ -1208,6 +1239,25 @@ mod tests {
             "http://localhost:3000/app/settings"
         );
         assert_eq!(absolute_url(None, "/x"), "/x");
+        // `://` in the query doesn't make the address absolute, and the query is left out.
+        let next = "/login?next=https://app.example.com/dashboard&code=SECRETabc123";
+        assert_eq!(
+            absolute_url(Some("http://localhost:4173"), next),
+            format!("http://localhost:4173{next}")
+        );
+        for (base_url, text) in [
+            (None, "Open **/login**."),
+            (Some("http://localhost:4173"), "Open the **/login** page."),
+        ] {
+            let run = Run {
+                base_url: base_url.map(str::to_owned),
+                actions: vec![call("goto", json!({ "url": next }), 0.0, 0)],
+                ..Run::default()
+            };
+            let step = &steps(&run, None)[0];
+            assert!(!format!("{step:?}").contains("SECRET"), "{step:?}");
+            assert_eq!(step.text, text);
+        }
     }
 
     fn fill(selector: &str, locator: Option<&str>) -> Action {
@@ -1705,6 +1755,90 @@ mod tests {
             })
         );
         assert_eq!((steps[0].frames[0], steps[0].frame_after), (2, Some(2)));
+    }
+
+    /// `getByLabel('Password').click()` (or `.focus()`) then `keyboard.type(…)`: the text
+    /// typed has no target of its own, so the field the click or focus chose decides.
+    #[test]
+    fn keyboard_typing_into_a_secret_field_a_click_or_focus_chose_is_left_out() {
+        let run = Run {
+            actions: vec![
+                call(
+                    "click",
+                    json!({ "selector": "internal:label=\"Password\"i" }),
+                    0.0,
+                    1,
+                ),
+                call("keyboardType", json!({ "text": "hunter2pass" }), 10.0, 3),
+            ],
+            ..Run::default()
+        };
+        let found = steps(&run, None);
+        assert!(!format!("{found:?}").contains("hunter2pass"), "{found:?}");
+        assert_eq!(found[1].value, None);
+        assert_eq!(found[1].text, "Fill in the field.");
+
+        let mut run = Run {
+            actions: vec![
+                call("goto", json!({ "url": "/" }), 0.0, 1),
+                call("focus", json!({ "selector": "#f2" }), 5.0, 2),
+                call("keyboardType", json!({ "text": "hunter2pass" }), 10.0, 3),
+            ],
+            ..Run::default()
+        };
+        run.actions[1].element = Some(Element {
+            label: Some("Recovery code".to_owned()),
+            placeholder: Some("API key".to_owned()),
+            ..element("input")
+        });
+        assert!(!format!("{:?}", steps(&run, None)).contains("hunter2pass"));
+
+        // After a fill into the secret field, the same.
+        let run_after_fill = Run {
+            actions: vec![
+                fill("internal:label=\"Password\"i", None),
+                call("keyboardType", json!({ "text": "hunter2pass" }), 10.0, 3),
+            ],
+            ..Run::default()
+        };
+        assert!(!format!("{:?}", steps(&run_after_fill, None)).contains("hunter2pass"));
+
+        // Not a secret field: the text stays.
+        run.actions[1].element = Some(element("input"));
+        assert_eq!(steps(&run, None)[1].value.as_deref(), Some("hunter2pass"));
+    }
+
+    /// `page.locator('#search').fill(…)` on `<label for=search>API key</label>`: the selector
+    /// says nothing, the name the guide shows does.
+    #[test]
+    fn a_field_the_page_names_as_secret_is_secret() {
+        for (label, placeholder, title) in [
+            (Some("API key"), None, None),
+            (None, Some("Access token"), None),
+            (None, None, Some("Client secret")),
+        ] {
+            let mut field = fill("#search", None);
+            field.element = Some(Element {
+                label: label.map(str::to_owned),
+                placeholder: placeholder.map(str::to_owned),
+                title: title.map(str::to_owned),
+                ..element("input")
+            });
+            assert!(looks_secret(&field), "{label:?} {placeholder:?} {title:?}");
+            let run = Run {
+                actions: vec![field],
+                ..Run::default()
+            };
+            let steps = steps(&run, None);
+            assert_eq!(steps[0].value, None);
+            assert!(!steps[0].text.contains("hunter2"), "{}", steps[0].text);
+        }
+        let mut field = fill("#search", None);
+        field.element = Some(Element {
+            label: Some("Search".to_owned()),
+            ..element("input")
+        });
+        assert!(!looks_secret(&field));
     }
 
     #[test]

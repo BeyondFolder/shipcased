@@ -10,13 +10,30 @@
 /// The scheme and host (`https://app.example.com`, without a user or password), and the
 /// rest, for an absolute address; `None` and the whole text otherwise.
 pub(crate) fn split(url: &str) -> (Option<String>, &str) {
-    let Some((scheme, rest)) = url.split_once("://") else {
+    let Some((scheme, rest)) = url
+        .split_once("://")
+        .filter(|(scheme, _)| is_scheme(scheme))
+    else {
         return (None, url);
     };
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let host = &rest[..end];
     let host = host.rsplit('@').next().unwrap_or(host);
     (Some(format!("{scheme}://{host}")), &rest[end..])
+}
+
+/// Whether an address starts with a scheme (`https://`, `myapp+x://`), not just holds `://`
+/// somewhere (`/login?next=https://…`).
+pub(crate) fn has_scheme(url: &str) -> bool {
+    split(url).0.is_some()
+}
+
+/// A letter, then letters, digits, `+`, `-` or `.`.
+fn is_scheme(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphabetic())
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 /// The host of an origin from [`split`], without the port: `acme.localhost`, `::1`.
@@ -56,23 +73,27 @@ pub(crate) fn is_local(host: &str) -> bool {
     }
 }
 
-/// A path's shape: no query string or fragment, ids and tokens as `…`, and everything after
-/// a segment that names a secret link (`/invite/…`, `/verify-email/…`, `/reset-password/…`).
+/// A path's shape: no query string, fragment or `;param=` path parameters, ids and tokens as
+/// `…` (percent-encoded ones too), and everything after a segment that names a secret link
+/// (`/invite/…`, `/verify-email/…`, `/reset-password/…`).
 pub(crate) fn path_shape(path: &str) -> String {
     let path = path.split(['?', '#']).next().unwrap_or(path);
     let mut out = Vec::new();
     let mut secret = false;
     for segment in path.split('/') {
+        // `/api;jsessionid=…`: a path parameter is often a session id.
+        let segment = segment.split(';').next().unwrap_or(segment);
         if secret && !segment.is_empty() {
             out.push("…");
             continue;
         }
-        if segment.split(['-', '_', '.', '~', '+']).any(looks_like_id) || looks_like_id(segment) {
+        let decoded = percent_decode(segment);
+        if decoded.split(['-', '_', '.', '~', '+']).any(looks_like_id) || looks_like_id(&decoded) {
             out.push("…");
         } else {
             out.push(segment);
         }
-        secret = names_a_secret_link(segment);
+        secret = names_a_secret_link(&decoded);
     }
     let mut shape = out.join("/");
     // `/…/…` reads as `/…`.
@@ -107,6 +128,30 @@ pub(crate) fn clean_in_text(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// `%2B` → `+`; a `%` not followed by two hex digits stays. Bytes that aren't UTF-8 are
+/// replaced, which is enough to test the shape.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%'
+            && let (Some(high), Some(low)) = (
+                bytes.get(i + 1).copied().and_then(hex),
+                bytes.get(i + 2).copied().and_then(hex),
+            )
+        {
+            out.push((high * 16 + low) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// A segment after which the rest of the path is a secret.
@@ -213,6 +258,14 @@ mod tests {
                 "http://localhost:4173/invoices",
             ),
             ("/settings/organisations", "/settings/organisations"),
+            // `://` inside the query is not a scheme.
+            (
+                "/login?next=https://app.example.com/dashboard&code=SECRETabc123",
+                "/login",
+            ),
+            ("/share/k3Jd9sL2mQ8xZ%2Bp4Rt7Vw%3D%3D", "/share/…"),
+            ("/api;jsessionid=A1B2C3D4E5F6G7H8", "/api"),
+            ("/files/My%20Report", "/files/My%20Report"),
         ] {
             assert_eq!(clean(url), shape, "{url}");
         }

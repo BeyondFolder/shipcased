@@ -35,6 +35,9 @@ fi
 if [[ -n "${INPUT_MODEL:-}" ]]; then
   args+=(--model "$INPUT_MODEL")
 fi
+if [[ -n "${INPUT_MAX_NARRATION_CHARS:-}" ]]; then
+  args+=(--max-narration-chars "$INPUT_MAX_NARRATION_CHARS")
+fi
 # The model writes the spoken lines with the guide's key; without one, each section says
 # its title.
 model_key=$(printf '%s' "${INPUT_API_KEY:-}" | tr -d '[:space:]')

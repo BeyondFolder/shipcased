@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Posts the release note as the pull request's comment, or edits the one already there: the
-# oldest one that starts with the marker, which names the artifact so that jobs of a matrix
-# keep their own comment. Never fails the job: a fork's pull request gets a read-only token,
-# and the note is in the job summary.
+# oldest one that starts with the marker and was written by github-actions[bot] or by the
+# token's own user (a personal `github-token`). The marker names the artifact, so jobs of a
+# matrix keep their own comment. Anyone can post a comment starting with the marker, so one
+# by somebody else is never edited. Never fails the job: a fork's pull request gets a
+# read-only token, and the note is in the job summary.
 set -uo pipefail
 
 readonly marker="<!-- shipcased:${INPUT_ARTIFACT_NAME:-shipcased-guide} -->"
@@ -27,7 +29,11 @@ if [[ -n "${VIDEO_URL:-}" ]]; then
   footer+=" · [demo video]($VIDEO_URL): demo.mp4 with captions"
 fi
 if [[ -z "$(jq -r '.model // empty' "$INPUT_OUT/steps.json" 2>/dev/null)" ]]; then
-  footer+=" · Written without a model; set \`anthropic-api-key\` to have the guide and this note written for non-technical readers."
+  if [[ "${HAS_MODEL_KEY:-false}" == "true" && "${INPUT_NO_MODEL:-false}" != "true" ]]; then
+    footer+=" · Written without a model: the model couldn't be used this time (the job's log says why)."
+  else
+    footer+=" · Written without a model; set \`anthropic-api-key\` to have the guide and this note written for non-technical readers."
+  fi
 fi
 footer+=" · Made by shipcased from the Playwright trace.</sub>"
 note=$(cat "$INPUT_OUT/release-note.md")
@@ -40,8 +46,11 @@ if ! comments=$(gh api --paginate --slurp "repos/$repo/issues/$number/comments" 
   notice "couldn't read the pull request's comments, so the release note wasn't posted; it's in the job summary"
   exit 0
 fi
-existing=$(jq -r --arg marker "$marker" \
-  '[.[][] | select(.body | startswith($marker))][0].id // empty' \
+# The default token can't ask who it is (it is github-actions[bot]); a personal one can.
+me=$(gh api user --jq .login 2>/dev/null) || me=""
+existing=$(jq -r --arg marker "$marker" --arg me "$me" \
+  '[.[][] | select((.user.login == "github-actions[bot]" or ($me != "" and .user.login == $me))
+      and (.body // "" | startswith($marker)))][0].id // empty' \
   <<<"$comments")
 if [[ -n "$existing" ]]; then
   gh api --method PATCH "repos/$repo/issues/comments/$existing" -f body="$body" >/dev/null 2>&1 \

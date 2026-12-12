@@ -3,23 +3,42 @@
 
 use std::fmt::Write as _;
 use std::io::{ErrorKind, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::thread::JoinHandle;
 
 use crate::draw::{HEIGHT, WIDTH};
 use crate::speech::SAMPLE_RATE;
 use crate::timeline::FPS;
 
-/// Checks that `ffmpeg` runs, with a message saying how to get it when it doesn't.
+/// Checks that `ffmpeg` runs and has the encoders the video needs (libx264 and AAC), with a
+/// message saying how to get it when it doesn't. Called before anything is paid for.
 pub fn check_ffmpeg(ffmpeg: &Path) -> Result<(), String> {
     match Command::new(ffmpeg)
-        .arg("-version")
-        .stdout(Stdio::null())
+        .args(["-hide_banner", "-encoders"])
+        .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .output()
     {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("`{} -version` failed ({status})", ffmpeg.display())),
+        Ok(output) if output.status.success() => {
+            let missing = missing_encoders(&String::from_utf8_lossy(&output.stdout));
+            if missing.is_empty() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{} has no {} encoder, which the video needs: install a full build \
+                     (`apt install ffmpeg`, `brew install ffmpeg`, or \
+                     https://ffmpeg.org/download.html) or pass --ffmpeg <path>.",
+                    ffmpeg.display(),
+                    missing.join(" or ")
+                ))
+            }
+        }
+        Ok(output) => Err(format!(
+            "`{} -encoders` failed ({})",
+            ffmpeg.display(),
+            output.status
+        )),
         Err(err) if err.kind() == ErrorKind::NotFound => Err(format!(
             "the video needs ffmpeg, and `{}` wasn't found. Install it (`apt install ffmpeg`, \
              `brew install ffmpeg`, or https://ffmpeg.org/download.html) or pass --ffmpeg \
@@ -30,10 +49,36 @@ pub fn check_ffmpeg(ffmpeg: &Path) -> Result<(), String> {
     }
 }
 
-/// An ffmpeg process turning raw RGB frames and a WAV into an MP4.
+/// The encoders the video needs that `ffmpeg -encoders` doesn't list: `libx264`, and an AAC
+/// one (ffmpeg's own `aac`, or `libfdk_aac`). A line reads ` V....D libx264  libx264 H.264 …`.
+fn missing_encoders(list: &str) -> Vec<&'static str> {
+    let names: Vec<&str> = list
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .collect();
+    let mut missing = Vec::new();
+    if !names.contains(&"libx264") {
+        missing.push("libx264 (H.264)");
+    }
+    if !names
+        .iter()
+        .any(|name| matches!(*name, "aac" | "libfdk_aac"))
+    {
+        missing.push("AAC");
+    }
+    missing
+}
+
+/// An ffmpeg process turning raw RGB frames and a WAV into an MP4. Its errors are read as it
+/// runs (a full pipe would stop it). Dropped before [`Encoder::finish`] succeeds (an error
+/// while rendering), it stops ffmpeg, waits for it and removes the unfinished file.
 pub struct Encoder {
     child: Child,
     stdin: Option<ChildStdin>,
+    stderr: Option<JoinHandle<String>>,
+    out: PathBuf,
+    waited: bool,
+    finished: bool,
 }
 
 impl Encoder {
@@ -62,7 +107,21 @@ impl Encoder {
             .spawn()
             .map_err(|err| format!("couldn't run {}: {err}", ffmpeg.display()))?;
         let stdin = child.stdin.take();
-        Ok(Self { child, stdin })
+        let stderr = child.stderr.take().map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let _ = pipe.read_to_string(&mut text);
+                text
+            })
+        });
+        Ok(Self {
+            child,
+            stdin,
+            stderr,
+            out: out.to_owned(),
+            waited: false,
+            finished: false,
+        })
     }
 
     /// Sends one frame (`WIDTH * HEIGHT * 3` bytes of RGB).
@@ -84,15 +143,20 @@ impl Encoder {
     /// Closes the input and waits for ffmpeg to finish the file.
     pub fn finish(mut self) -> Result<(), String> {
         self.stdin = None;
-        self.wait()
+        let result = self.wait();
+        self.finished = result.is_ok();
+        result
     }
 
     fn wait(&mut self) -> Result<(), String> {
-        let mut stderr = String::new();
-        if let Some(mut pipe) = self.child.stderr.take() {
-            let _ = pipe.read_to_string(&mut stderr);
-        }
-        let status = self.child.wait().map_err(|err| err.to_string())?;
+        self.waited = true;
+        let status = self.child.wait().map_err(|err| err.to_string());
+        let stderr = self
+            .stderr
+            .take()
+            .and_then(|reader| reader.join().ok())
+            .unwrap_or_default();
+        let status = status?;
         if status.success() {
             return Ok(());
         }
@@ -102,6 +166,22 @@ impl Encoder {
             ""
         };
         Err(format!("ffmpeg failed ({status}){hint}: {}", stderr.trim()))
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        if !self.waited {
+            self.stdin = None;
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            if let Some(reader) = self.stderr.take() {
+                let _ = reader.join();
+            }
+        }
+        if !self.finished {
+            let _ = std::fs::remove_file(&self.out);
+        }
     }
 }
 
@@ -186,6 +266,54 @@ mod tests {
         let file = wav(&[0, 1, -1]);
         assert_eq!(file.len(), 44 + 6);
         assert_eq!(&file[40..44], &6u32.to_le_bytes());
+    }
+
+    /// `ffmpeg -encoders` of a full build, and of one without libx264.
+    #[test]
+    fn the_encoders_the_video_needs_are_checked() {
+        let full = " V....D libx264              libx264 H.264 / AVC (codec h264)\n \
+                    A....D aac                  AAC (Advanced Audio Coding)\n";
+        assert!(missing_encoders(full).is_empty());
+        let without = " V....D libopenh264          OpenH264 H.264 (codec h264)\n \
+                       A....D aac                  AAC (Advanced Audio Coding)\n";
+        assert_eq!(missing_encoders(without), ["libx264 (H.264)"]);
+        assert_eq!(missing_encoders(""), ["libx264 (H.264)", "AAC"]);
+    }
+
+    /// A stand-in for ffmpeg that writes its output file, then more errors than a pipe holds
+    /// before it reads its input, then fails: read only at the end, its errors would block it
+    /// and the frames sent to it would never arrive.
+    #[cfg(unix)]
+    #[test]
+    fn errors_are_read_as_ffmpeg_runs_and_a_failed_file_is_removed() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("ffmpeg");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\nfor a; do out=$a; done\necho partial > \"$out\"\n\
+             head -c 200000 /dev/zero | tr '\\0' x >&2\necho >&2 bad input\n\
+             cat > /dev/null\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = dir.path().join("demo.mp4");
+        let wav = dir.path().join("a.wav");
+
+        let mut encoder = Encoder::start(&fake, &wav, &out).unwrap();
+        let frame = vec![0u8; (WIDTH * HEIGHT * 3) as usize];
+        for _ in 0..3 {
+            encoder.frame(&frame).unwrap();
+        }
+        let err = encoder.finish().expect_err("ffmpeg failed");
+        assert!(err.ends_with("bad input"), "{}", &err[err.len() - 40..]);
+        assert!(!out.exists(), "the unfinished file is removed");
+
+        // Dropped while rendering (an error elsewhere): stopped, waited for, file removed.
+        let mut encoder = Encoder::start(&fake, &wav, &out).unwrap();
+        encoder.frame(&frame).unwrap();
+        drop(encoder);
+        assert!(!out.exists());
     }
 
     #[test]

@@ -2,4 +2,4 @@
 source: crates/shipcased/src/guide_command.rs
 expression: "steps[\"warnings\"][0].as_str().unwrap()"
 ---
-the model got the code changes' patches up to 60 KB (12 KB per file, user-facing source first); left out of them: cut short: src/table.js; lockfiles, generated, snapshot, vendored or binary files: package-lock.json, src/__snapshots__/app.test.js.snap, web/dist/app.min.js; files that look like secrets or env files, never sent: .env.production; 1 line(s) that looked like a key or token, replaced
+the model got the code changes' patches up to 60 KB (12 KB per file, user-facing source first); left out of them: cut short: src/table.js; lockfiles, generated, snapshot, vendored or binary files: package-lock.json, src/__snapshots__/app.test.js.snap, web/dist/app.min.js; files that look like secrets or env files, never sent: .env.production; 1 line(s) that looked like a private key, a token or a password, replaced (only those shapes are found)

@@ -15,6 +15,6 @@ Targets for shipcased's default (`--pace brisk`), for a flow of about ten steps:
 - About 1.5 to 2 seconds per step on screen: the cursor moves in 0.45 s, typing takes 25 ms a character (at most 0.6 s), the result holds 0.35 s.
 - One spoken line per section (`test.step`), not per field: 6 words for a one-step section, up to 15 for a long one (about 2.5 words a second of picture). It says what the viewer gets or can do; which button or field is used is left to the picture and the caption bar, which still shows each step's sentence (under 60 characters, as in the guide).
 - Title card: the title only, about 2 to 3 seconds. Test cards: the test's name. End card: 1.5 seconds, silent. No intro paragraph, no preamble, no closing call to action.
-- `--pace steady` keeps the earlier video, every step said, for training-style viewers: the first demo video, made that way, was 55 seconds against 34 now.
+- `--pace steady` keeps the earlier video, every step said, for training-style viewers: the first demo video, made that way, was 55 seconds against 36 now.
 
 Voice: ElevenLabs' newest model, `eleven_v4` (September 2026), is its most natural and expressive one (https://elevenlabs.io/docs/overview/models, https://elevenlabs.io/docs/overview/capabilities/text-to-speech/eleven-v4); it has no speed or style settings. The default voice is "Chris" (`iP95p4xoKVk53GoZ742B`), a premade conversational voice every account has, chosen over George, a storyteller voice that sounded like a trailer.

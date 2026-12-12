@@ -8,6 +8,7 @@
 //! show for each.
 
 mod locator;
+mod prose;
 mod read;
 mod snapshot;
 mod steps;
@@ -21,6 +22,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 pub use crate::locator::Target;
+pub use crate::prose::markup;
 pub use crate::snapshot::Element;
 pub use crate::steps::{ActionKind, Highlight, Step, escape_markdown, key_label, steps};
 pub use crate::title::{TestTitle, heading};
@@ -71,6 +73,69 @@ pub fn find_traces(path: &Path) -> Result<Vec<PathBuf>, TraceError> {
     let mut found: Vec<PathBuf> = last.into_values().map(|(_, path)| path).collect();
     found.sort();
     Ok(found)
+}
+
+/// A passing test with user steps, as the guide and the video use it.
+pub struct Passing {
+    pub run: Run,
+    pub steps: Vec<Step>,
+    /// The trace's path relative to the path searched, with `/` separators.
+    pub label: String,
+}
+
+/// The passing tests under `path` (a trace zip or a `test-results/` directory), read the
+/// same way for the guide and the video, so both have the same tests and steps. A trace
+/// that can't be read, a failed test (its steps don't show a working flow) and a test with no
+/// user steps (an API-only test) are left out, each with a warning. An error when there is no
+/// trace at all.
+pub fn passing_runs(
+    path: &Path,
+    base_url: Option<&str>,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<Passing>, String> {
+    let traces = find_traces(path).map_err(|err| err.to_string())?;
+    if traces.is_empty() {
+        return Err(format!(
+            "no trace zips under {}. Run the tests with `trace: 'on'` in playwright.config.",
+            path.display()
+        ));
+    }
+    let mut runs = Vec::new();
+    for source in &traces {
+        let label = label(path, source);
+        match read_trace(source) {
+            Ok(run) => match &run.failure {
+                Some(why) => warnings.push(format!(
+                    "skipped {label}: the test failed ({why}), so its steps don't show a \
+                     working flow"
+                )),
+                None => {
+                    let steps = steps(&run, base_url);
+                    if steps.is_empty() {
+                        warnings.push(format!("skipped {label}: it has no user steps"));
+                    } else {
+                        runs.push(Passing { run, steps, label });
+                    }
+                }
+            },
+            Err(err) => warnings.push(format!("skipped a trace: {err}")),
+        }
+    }
+    Ok(runs)
+}
+
+/// The trace's path relative to `root`, with `/` separators, for stable output.
+fn label(root: &Path, source: &Path) -> String {
+    let relative = source.strip_prefix(root).unwrap_or(source);
+    let text = if relative.as_os_str().is_empty() {
+        source.file_name().map_or_else(
+            || source.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    } else {
+        relative.display().to_string()
+    };
+    text.replace('\\', "/")
 }
 
 /// A trace's test, as its folder without `-retryN` and its file name, and the retry number.

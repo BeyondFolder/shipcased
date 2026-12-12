@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use std::collections::BTreeMap;
 
-use shipcased_trace::{FrameReader, Highlight, Run, Step, find_traces, heading, read_trace, steps};
+use shipcased_trace::{FrameReader, Highlight, Passing, Run, Step, heading, passing_runs};
 
 use crate::annotate::{annotate, decode, shows_element};
 use crate::cli::GuideArgs;
@@ -59,13 +59,8 @@ pub fn run_with(
         model.is_some(),
         &mut warnings,
     )?;
-    let traces = find_traces(&args.trace).map_err(|err| err.to_string())?;
-    if traces.is_empty() {
-        return Err(format!(
-            "no trace zips under {}. Run the tests with `trace: 'on'` in playwright.config.",
-            args.trace.display()
-        ));
-    }
+    // A failed test's steps don't show a working flow, so it is left out.
+    let runs = passing_runs(&args.trace, args.base_url.as_deref(), &mut warnings)?;
 
     let steps_dir = args.out.join("steps");
     if steps_dir.exists() {
@@ -75,23 +70,6 @@ pub fn run_with(
     fs::create_dir_all(&steps_dir)
         .map_err(|err| format!("couldn't create {}: {err}", steps_dir.display()))?;
 
-    // A failed test's steps don't show a working flow, so it is left out.
-    let mut runs = Vec::new();
-    for path in &traces {
-        match read_trace(path) {
-            Ok(run) => match &run.failure {
-                Some(why) => warnings.push(format!(
-                    "skipped {}: the test failed ({why}), so its steps don't show a working flow",
-                    label(&args.trace, path)
-                )),
-                None => {
-                    let steps = steps(&run, args.base_url.as_deref());
-                    runs.push((run, steps));
-                }
-            },
-            Err(err) => warnings.push(format!("skipped a trace: {err}")),
-        }
-    }
     if runs.is_empty() {
         return Err(format!(
             "no passing test to make a guide from:\n{}",
@@ -99,13 +77,17 @@ pub fn run_with(
         ));
     }
 
-    let total: usize = runs.iter().map(|(_, steps)| steps.len()).sum();
+    let total: usize = runs.iter().map(|passing| passing.steps.len()).sum();
     let width = total.to_string().len().max(2);
     let mut number = 0;
     let mut tests = Vec::new();
     let mut images = BTreeMap::new();
-    for (run, run_steps) in runs {
-        let label = label(&args.trace, &run.source);
+    for Passing {
+        run,
+        steps: run_steps,
+        label,
+    } in runs
+    {
         let shots = Shots {
             dir: &steps_dir,
             width,
@@ -135,9 +117,26 @@ pub fn run_with(
     let mut note = None;
     let mut items = Vec::new();
     let mut usage = None;
+    // One sentence per step must fit the answer's cap: a bigger guide isn't sent.
+    let model = model.filter(|_| {
+        let fits = number <= args.max_model_steps;
+        if !fits {
+            guide.warnings.push(format!(
+                "the guide has {number} steps, more than --max-model-steps ({}), so the model \
+                 wasn't asked: the guide and release note are the plain ones. Make guides from \
+                 fewer tests at a time (--trace), or raise the limit.",
+                args.max_model_steps
+            ));
+        }
+        fits
+    });
     if let Some(model) = model {
-        match write::ask(model, &guide, &context) {
-            Ok((answer, cost)) => {
+        let asked = write::ask(model, &guide, &context).and_then(|(answer, cost)| {
+            usage = Some(cost);
+            answer
+        });
+        match asked {
+            Ok(answer) => {
                 let kept = write::apply(&mut guide, &answer, model.model(), args.title.is_some());
                 guide.warnings.extend(kept);
                 let (kept, dropped) =
@@ -151,7 +150,6 @@ pub fn run_with(
                     &args.guide_link,
                 ));
                 items = kept;
-                usage = Some(cost);
             }
             Err(err) => guide.warnings.push(format!(
                 "the model's text wasn't used, so the guide and release note are the plain \
@@ -198,14 +196,25 @@ pub fn run_with(
         guide.tests.len(),
         args.out.join("guide.html").display()
     );
-    match (&guide.model, usage) {
-        (Some(model), Some(usage)) => println!(
-            "The text and release note were written by {model} ({}).",
-            cost(&usage)
-        ),
-        _ => println!("No model was used: the text comes from the trace and the pull request."),
-    }
+    println!("{}", who_wrote(guide.model.as_deref(), usage.as_ref()));
     Ok(())
+}
+
+/// Who wrote the text, and what the model's answer cost, even when it wasn't used.
+fn who_wrote(model: Option<&str>, usage: Option<&Usage>) -> String {
+    match (model, usage) {
+        (Some(model), Some(usage)) => format!(
+            "The text and release note were written by {model} ({}).",
+            cost(usage)
+        ),
+        // Paid for, even though its answer wasn't used.
+        (None, Some(usage)) => format!(
+            "The model's answer wasn't used ({}): the text comes from the trace and the pull \
+             request.",
+            cost(usage)
+        ),
+        _ => "No model was used: the text comes from the trace and the pull request.".to_owned(),
+    }
 }
 
 /// `12,345 tokens in, 2,345 out, $0.07`: what the model's answer cost.
@@ -359,20 +368,6 @@ fn screenshot(
         return Ok((Some(path), Some(index)));
     }
     Ok((None, None))
-}
-
-/// The trace's path relative to `--trace`, with `/` separators, for stable output.
-fn label(root: &Path, source: &Path) -> String {
-    let relative = source.strip_prefix(root).unwrap_or(source);
-    let text = if relative.as_os_str().is_empty() {
-        source.file_name().map_or_else(
-            || source.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        )
-    } else {
-        relative.display().to_string()
-    };
-    text.replace('\\', "/")
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -677,6 +672,8 @@ mod tests {
         html_title["title"] = json!("Invoices <img src=x>");
         let mut no_items = good.clone();
         no_items["release_note"] = json!({ "title": "Invoices" });
+        let mut reference = good.clone();
+        reference["sections"][0]["heading"] = json!("Open the list (acme/other#12)");
         let failed = Canned {
             answer: Err("overloaded".to_owned()),
             prompt: RefCell::default(),
@@ -695,6 +692,10 @@ mod tests {
             (Canned::new(mention), "test headings has an @mention"),
             (Canned::new(html_title), "title has HTML"),
             (Canned::new(no_items), "release note has no items"),
+            (
+                Canned::new(reference),
+                "section headings has a GitHub reference",
+            ),
             (failed, "overloaded"),
         ] {
             let out = tempfile::tempdir().unwrap();
@@ -771,6 +772,48 @@ mod tests {
     }
 
     #[test]
+    fn what_a_thrown_away_answer_cost_is_still_said() {
+        let usage = Usage {
+            input_tokens: 12_000,
+            output_tokens: 900,
+            cost: Some(0.05),
+        };
+        assert_eq!(
+            who_wrote(None, Some(&usage)),
+            "The model's answer wasn't used (12000 tokens in, 900 out, $0.05): the text comes \
+             from the trace and the pull request."
+        );
+        assert!(who_wrote(Some("anthropic/x"), Some(&usage)).contains("$0.05"));
+    }
+
+    /// Above the step ceiling the model isn't asked, so nothing is paid for an answer that
+    /// couldn't fit.
+    #[test]
+    fn a_guide_with_more_steps_than_the_ceiling_is_not_sent() {
+        let project = Project::new();
+        let canned = Canned::new(good_answer(&project));
+        let out = tempfile::tempdir().unwrap();
+        run_with(
+            &args(out.path(), &["--max-model-steps", "10"]),
+            &project.place(),
+            Some(&canned),
+            Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(canned.prompt.borrow().as_str(), "", "the model was asked");
+        let steps = json_file(&out.path().join("steps.json"));
+        assert_eq!(steps.get("model"), None);
+        assert!(
+            steps["warnings"][0]
+                .as_str()
+                .unwrap()
+                .contains("more than --max-model-steps (10)"),
+            "{}",
+            steps["warnings"]
+        );
+    }
+
+    #[test]
     fn a_title_given_on_the_command_line_stays() {
         let project = Project::new();
         let out = tempfile::tempdir().unwrap();
@@ -799,6 +842,7 @@ mod tests {
                 &[]
             ),
             item("The first list.", &[short(&project.release)], &[2]),
+            item("Closes GH-7 and #12.", &[short(&project.feature)], &[]),
             item(
                 "Unpaid invoices at a glance.",
                 &[short(&project.tidy), short(&project.feature)],
@@ -825,6 +869,7 @@ mod tests {
                     "release-note item 6 was left out: it cites `{}`, which isn't one of the commits since v0.1.0",
                     short(&project.release)
                 ),
+                "release-note item 7 was left out: its text has a GitHub reference",
             ])
         );
         let changes = json_file(&out.path().join("changes.json"));
@@ -1050,6 +1095,10 @@ mod tests {
     fn lockfiles_generated_files_and_secrets_are_not_sent_and_patches_keep_to_a_budget() {
         let project = Project::new();
         let big: String = (0..2_000).map(|i| format!("row({i});\n")).collect();
+        // A key of a real provider's shape, made here so the source holds none that a secret
+        // scanner would flag.
+        let key = ["sk", "ant", "api03", "0123456789abcdef"].join("-");
+        let config = format!("export const region = 'eu';\nexport const apiKey = '{key}';\n");
         commit(
             project.path(),
             &[
@@ -1060,10 +1109,7 @@ mod tests {
                 (".env.production", "STRIPE_KEY=ENVFILESECRET\n"),
                 ("web/dist/app.min.js", "GENERATEDCODE();\n"),
                 ("src/__snapshots__/app.test.js.snap", "SNAPSHOTTEXT\n"),
-                (
-                    "src/config.js",
-                    "export const region = 'eu';\nexport const apiKey = 'sk-ant-api03-0123456789abcdef';\n",
-                ),
+                ("src/config.js", &config),
                 ("src/table.js", &big),
             ],
             "Table and config",
@@ -1083,7 +1129,7 @@ mod tests {
             "ENVFILESECRET",
             "GENERATEDCODE",
             "SNAPSHOTTEXT",
-            "sk-ant-api03",
+            &key,
         ] {
             assert!(!prompt.contains(never), "{never} was sent");
         }
