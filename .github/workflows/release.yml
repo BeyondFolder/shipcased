@@ -37,11 +37,11 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-22.04-arm
           - target: aarch64-apple-darwin
-            runner: macos-14
+            runner: macos-latest
           # Built on Apple silicon for Intel Macs. It can't run there without Rosetta, so
           # the fixture run below is skipped for it.
           - target: x86_64-apple-darwin
-            runner: macos-14
+            runner: macos-latest
             cross: true
           - target: x86_64-pc-windows-msvc
             runner: windows-2022
