@@ -10,3 +10,6 @@
 # Demo output
 /out/
 node_modules/
+
+# Prebuilt binaries, copied in by site/scripts/fetch-binaries.sh before a build
+/site/public/dl/

@@ -8,15 +8,33 @@ Built on [assertrust](https://github.com/BeyondFolder/assertrust)'s engine (Apac
 
 ## Quick start
 
-You need Rust 1.97.1 or newer, and Playwright tests that record traces. The repository is private until launch, so the `cargo install --git` line below and the Action's `uses: BeyondFolder/shipcased@main` work only for people with access until then.
+You need Playwright tests that record traces. On Linux or macOS, install the prebuilt binary:
 
 ```sh
-cargo install --git https://github.com/BeyondFolder/shipcased shipcased
+curl -fsSL https://shipcased.tech/install.sh | sh
+```
+
+The script downloads the build for your machine from `https://shipcased.tech/dl/latest/`, checks its SHA-256 against `SHA256SUMS` there, and puts it in `~/.local/bin` (set `SHIPCASED_INSTALL_DIR` for another folder). No sudo; it prints the line to add if that folder isn't on your PATH. On Windows, download `https://shipcased.tech/dl/latest/shipcased-x86_64-pc-windows-msvc.zip` and unzip it. The builds are for Linux with glibc 2.35 or newer (x86_64, arm64), macOS (Apple silicon, Intel) and Windows (x86_64).
+
+Then:
+
+```sh
 npx playwright test          # with `use: { trace: 'on' }` in playwright.config.ts
 shipcased guide --trace test-results --out guide
 ```
 
-Then open `guide/guide.html`.
+Then open `guide/guide.html`. No tests at hand? Try it on a real trace from the demo app:
+
+```sh
+curl -fsSLO https://shipcased.tech/sample/trace.zip
+shipcased guide --trace trace.zip --out out
+```
+
+To build it from source instead, you need Rust 1.97.1 or newer. The repository is private until launch, so this line and the Action's `uses: BeyondFolder/shipcased@main` work only for people with access until then:
+
+```sh
+cargo install --git https://github.com/BeyondFolder/shipcased shipcased
+```
 
 To try it on the demo app in this repo (a small invoices screen with two tests):
 
@@ -107,7 +125,7 @@ The action writes the guide and uploads the folder as the `shipcased-guide` arti
 
 Inputs: `trace` (default `test-results`), `out` (default `shipcased-guide`), `anthropic-api-key`, `model`, `base-url`, `comment` (default `true`), `artifact-name`, `path` (a shipcased binary to run instead of building one) and `github-token`. Output: `guide-url`, the address of `guide.html`.
 
-There are no release binaries yet, so the action builds shipcased from its own source with the runner's cargo and caches the build. The first run on each new version of the action builds it, which takes a while; later runs restore it from the cache. Once releases exist, the action will download a binary instead.
+Used at a version tag (`BeyondFolder/shipcased@v0.1.0`), the action downloads the prebuilt binary for the runner (Linux or macOS) from shipcased.tech and checks it against `SHA256SUMS`. On a branch like `@main`, on Windows runners, or when the download fails, it builds shipcased from its own source with the runner's cargo and caches the build: the first run on each new version builds it, which takes a while, and later runs restore it from the cache.
 
 ## What your tests need
 
@@ -124,6 +142,7 @@ There are no release binaries yet, so the action builds shipcased from its own s
 - Only Playwright traces, verified on Playwright 1.66 with Chromium. Older trace formats are read on a best-effort basis, without fixtures to prove them.
 - The checks on the model's text are structural: they catch added, dropped or reordered steps and names that aren't in the recording, not every wrong word. The intro and release note are only as accurate as the pull request's description.
 - The GitHub Action has not been run on GitHub's runners yet (CI runs it on the test fixtures once the workflow runs there).
+- The release workflow hasn't run on GitHub yet. The install script was tried on Linux x86_64 with a local build; the macOS, arm64 and Windows builds haven't been tried on those systems.
 
 ## Building
 
@@ -131,6 +150,12 @@ There are no release binaries yet, so the action builds shipcased from its own s
 cargo build --release
 cargo test
 ```
+
+### Releases
+
+`.github/workflows/release.yml` builds the downloadable binaries (Linux x86_64 and arm64, macOS Apple silicon and Intel, Windows x86_64) with the `dist` profile, packs each with LICENSE and this README, runs it on a fixture trace, and writes `SHA256SUMS`. It runs by hand (workflow_dispatch) or on a `v*` tag, which also attaches the files to a GitHub release; the tag must match the version in `Cargo.toml`.
+
+While the repository is private, its release files can't be downloaded by visitors, so the site serves them: `site/scripts/fetch-binaries.sh [run-id]` copies the `shipcased-release` artifact of a run (by default the latest successful one) into `site/public/dl/<version>/` and `site/public/dl/latest/`, after checking the checksums and Cloudflare's 25 MiB limit per file. They aren't committed. The site shows the install script only when `site/public/dl/latest/SHA256SUMS` exists at build time.
 
 How it works, and the trace format facts it relies on: [`docs/architecture.md`](docs/architecture.md).
 

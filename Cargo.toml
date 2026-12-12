@@ -40,3 +40,11 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.png]
 opt-level = 3
+
+# The downloadable binaries (.github/workflows/release.yml): smaller than a plain release
+# build, for a slower build. The profile assertrust's releases use, plus strip. CI's dev
+# builds and `cargo install` don't use it.
+[profile.dist]
+inherits = "release"
+lto = "thin"
+strip = true

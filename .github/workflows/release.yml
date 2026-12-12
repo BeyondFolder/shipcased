@@ -1,0 +1,150 @@
+# The downloadable binaries. Builds shipcased for five platforms, packs each with LICENSE and
+# README.md, checks it runs on the test fixtures, and writes SHA256SUMS over the archives.
+# Everything ends up in one workflow artifact, `shipcased-release`, which
+# site/scripts/fetch-binaries.sh copies to the site (shipcased.tech/dl/), because a private
+# repository's release files can't be downloaded by visitors. On a `v*` tag the same files
+# are attached to a GitHub release too.
+#
+# Archives, like assertrust's: shipcased-<target>.tar.gz (shipcased-<target>.zip on
+# Windows), holding a shipcased-<target>/ folder with the binary, LICENSE and README.md.
+# gzip instead of assertrust's xz, so install.sh works where tar has no xz.
+#
+# Linux builds are glibc builds (like assertrust's), made on Ubuntu 22.04 so they run on
+# glibc 2.35 or newer. No musl build.
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+          - target: aarch64-apple-darwin
+            runner: macos-14
+          # Built on Apple silicon for Intel Macs. It can't run there without Rosetta, so
+          # the fixture run below is skipped for it.
+          - target: x86_64-apple-darwin
+            runner: macos-14
+            cross: true
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build
+        shell: bash
+        run: cargo build --profile dist --locked -p shipcased --target "${{ matrix.target }}"
+      - name: Pack
+        id: pack
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          name="shipcased-$TARGET"
+          exe=""
+          if [[ "$TARGET" == *windows* ]]; then exe=".exe"; fi
+          mkdir -p "dist/$name"
+          cp "target/$TARGET/dist/shipcased$exe" LICENSE README.md "dist/$name/"
+          cd dist
+          if [[ "$TARGET" == *windows* ]]; then
+            7z a -tzip "$name.zip" "$name" >/dev/null
+            archive="$name.zip"
+          else
+            tar -czf "$name.tar.gz" "$name"
+            archive="$name.tar.gz"
+          fi
+          ls -l "$archive"
+          echo "archive=dist/$archive" >>"$GITHUB_OUTPUT"
+          echo "binary=dist/$name/shipcased$exe" >>"$GITHUB_OUTPUT"
+      # The binary as packed, on a real trace: proves it starts and works on this platform.
+      - name: Run it on a fixture trace
+        if: ${{ !matrix.cross }}
+        shell: bash
+        run: |
+          "${{ steps.pack.outputs.binary }}" --version
+          "${{ steps.pack.outputs.binary }}" guide --no-model \
+            --trace crates/shipcased/tests/fixtures/demo-results --out "$RUNNER_TEMP/smoke"
+          test -s "$RUNNER_TEMP/smoke/guide.html"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-${{ matrix.target }}
+          path: ${{ steps.pack.outputs.archive }}
+          if-no-files-found: error
+
+  checksums:
+    name: SHA256SUMS
+    needs: build
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.sums.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: build-*
+          path: dist
+          merge-multiple: true
+      - name: Write SHA256SUMS and VERSION
+        id: sums
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::the tag $GITHUB_REF_NAME doesn't match the version in Cargo.toml ($version)"
+            exit 1
+          fi
+          cd dist
+          test "$(ls shipcased-*.tar.gz shipcased-*.zip | wc -l)" -eq 5
+          sha256sum shipcased-*.tar.gz shipcased-*.zip >SHA256SUMS
+          echo "$version" >VERSION
+          cat SHA256SUMS
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: shipcased-release
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    if: github.ref_type == 'tag'
+    needs: checksums
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: shipcased-release
+          path: dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.checksums.outputs.version }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --title "shipcased $VERSION" --generate-notes \
+            dist/shipcased-* dist/SHA256SUMS

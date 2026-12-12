@@ -28,7 +28,7 @@ inputs:
     description: "The name of the artifact holding the whole guide folder; guide.html is uploaded as `<artifact-name>.html`. Give each job its own when the action runs more than once in a workflow run (a matrix): it also keeps each job's pull request comment apart."
     default: shipcased-guide
   path:
-    description: "Run this shipcased binary instead of building one from the action's source."
+    description: "Run this shipcased binary instead of downloading or building one."
     default: ""
   github-token:
     description: "The token that posts the pull request comment (needs `pull-requests: write`)."
@@ -42,9 +42,11 @@ outputs:
 runs:
   using: composite
   steps:
-    # No release binaries yet: the binary is built from this action's own source with cargo
-    # (preinstalled on GitHub's runners) and cached by a hash of that source. The first run
-    # on a new version builds it; later runs restore it.
+    # At a version tag (@v0.1.0), the prebuilt binary for the runner from shipcased.tech,
+    # checked against its SHA256SUMS. Otherwise, or when there's none, the binary is built
+    # from this action's own source with cargo (preinstalled on GitHub's runners) and cached
+    # by a hash of that source: the first run on a new version builds it, later runs restore
+    # it. action/binary.sh decides.
     - name: Find the shipcased build
       id: bin
       shell: bash
@@ -52,14 +54,14 @@ runs:
         INPUT_PATH: ${{ inputs.path }}
       run: '"$GITHUB_ACTION_PATH/action/binary.sh"'
     - name: Restore the shipcased build
-      if: inputs.path == ''
+      if: steps.bin.outputs.prebuilt != 'true'
       id: cache
       uses: actions/cache@v6
       with:
         path: ${{ steps.bin.outputs.dir }}
         key: ${{ steps.bin.outputs.key }}
     - name: Build shipcased
-      if: inputs.path == '' && steps.cache.outputs.cache-hit != 'true'
+      if: steps.bin.outputs.prebuilt != 'true' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       env:
         ROOT: ${{ steps.bin.outputs.dir }}
