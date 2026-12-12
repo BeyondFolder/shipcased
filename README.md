@@ -155,7 +155,7 @@ cargo test
 
 `.github/workflows/release.yml` builds the downloadable binaries (Linux x86_64 and arm64, macOS Apple silicon and Intel, Windows x86_64) with the `dist` profile, packs each with LICENSE and this README, runs it on a fixture trace, and writes `SHA256SUMS`. It runs by hand (workflow_dispatch) or on a `v*` tag, which also attaches the files to a GitHub release; the tag must match the version in `Cargo.toml`.
 
-While the repository is private, its release files can't be downloaded by visitors, so the site serves them: `site/scripts/fetch-binaries.sh [run-id]` copies the `shipcased-release` artifact of a run (by default the latest successful one) into `site/public/dl/<version>/` and `site/public/dl/latest/`, after checking the checksums and Cloudflare's 25 MiB limit per file. They aren't committed. The site shows the install script only when `site/public/dl/latest/SHA256SUMS` exists at build time.
+The site at shipcased.tech also serves these files (under `/dl/`), with an install script that checks their SHA-256.
 
 How it works, and the trace format facts it relies on: [`docs/architecture.md`](docs/architecture.md).
 

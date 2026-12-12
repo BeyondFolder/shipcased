@@ -1,9 +1,8 @@
 # The downloadable binaries. Builds shipcased for five platforms, packs each with LICENSE and
 # README.md, checks it runs on the test fixtures, and writes SHA256SUMS over the archives.
-# Everything ends up in one workflow artifact, `shipcased-release`, which
-# site/scripts/fetch-binaries.sh copies to the site (shipcased.tech/dl/), because a private
-# repository's release files can't be downloaded by visitors. On a `v*` tag the same files
-# are attached to a GitHub release too.
+# Everything ends up in one workflow artifact, `shipcased-release`, which the site
+# (shipcased.tech/dl/) also serves. On a `v*` tag the same files are attached to a GitHub
+# release too.
 #
 # Archives, like assertrust's: shipcased-<target>.tar.gz (shipcased-<target>.zip on
 # Windows), holding a shipcased-<target>/ folder with the binary, LICENSE and README.md.

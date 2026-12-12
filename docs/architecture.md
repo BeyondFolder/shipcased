@@ -1,6 +1,6 @@
 # shipcased architecture
 
-> Status: **steps 1, 3 and 4.** `shipcased guide` reads Playwright traces and writes a guide with annotated screenshots and a release note, with no API key and no network; with `ANTHROPIC_API_KEY`, a model rewrites the text, checked against the recorded steps. `action.yml` runs it on pull requests. Video is not built (`docs/plan.md`). When the code changes the design, the same change updates this doc.
+> Status: `shipcased guide` reads Playwright traces and writes a guide with annotated screenshots and a release note, with no API key and no network; with `ANTHROPIC_API_KEY`, a model rewrites the text, checked against the recorded steps. `action.yml` runs it on pull requests. Video is not built. When the code changes the design, the same change updates this doc.
 
 ## Pipeline
 

@@ -35,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # shellcheck is preinstalled on GitHub's Ubuntu runners.
-      - run: shellcheck action/*.sh site/public/install.sh site/scripts/*.sh
+      - run: shellcheck action/*.sh
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked
