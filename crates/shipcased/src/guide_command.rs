@@ -209,7 +209,7 @@ pub fn run_with(
 }
 
 /// `12,345 tokens in, 2,345 out, $0.07`: what the model's answer cost.
-fn cost(usage: &Usage) -> String {
+pub(crate) fn cost(usage: &Usage) -> String {
     let mut text = format!(
         "{} tokens in, {} out",
         usage.input_tokens, usage.output_tokens

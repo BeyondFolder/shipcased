@@ -1,13 +1,30 @@
 //! `shipcased video`: traces in, `demo.mp4`, `demo.vtt` and `poster.jpg` out, narrated
-//! through ElevenLabs when `ELEVENLABS_API_KEY` is set.
+//! through ElevenLabs when `ELEVENLABS_API_KEY` is set. With a guide folder and a model key,
+//! the model writes the brisk video's spoken lines (`spoken.rs`).
 
+use std::cell::RefCell;
 use std::env;
 use std::path::PathBuf;
 
-use clap::Args;
+use assertrust_judge::Ask;
+use clap::{Args, ValueEnum};
 use shipcased_video::{
-    DEFAULT_VOICE, DEFAULT_VOICE_MODEL, ElevenLabs, Narrator, Options, default_cache, make,
+    DEFAULT_VOICE, DEFAULT_VOICE_MODEL, ElevenLabs, Narrator, Options, Pace, Writer, default_cache,
+    make,
 };
+
+use crate::model;
+use crate::spoken::ModelWriter;
+
+/// `--pace`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PaceArg {
+    /// One short line per section, said over its steps, which play quickly (about half
+    /// the length of `steady`).
+    Brisk,
+    /// Every step said, at a slower pace, with the intro: for training-style viewers.
+    Steady,
+}
 
 #[derive(Debug, Args)]
 pub struct VideoArgs {
@@ -57,6 +74,26 @@ pub struct VideoArgs {
     #[arg(long, value_name = "DIR", env = "SHIPCASED_SPEECH_CACHE")]
     pub speech_cache: Option<PathBuf>,
 
+    /// How the video is paced and narrated: `brisk` says one short line per section over
+    /// its steps; `steady` says every step, more slowly.
+    #[arg(long, value_enum, default_value = "brisk", env = "SHIPCASED_PACE")]
+    pub pace: PaceArg,
+
+    /// The model that writes the brisk video's spoken lines, one per section, when a guide
+    /// folder is given and its key is set (as for `guide`). Without the key, each section
+    /// says its title.
+    #[arg(
+        long,
+        value_name = "MODEL",
+        env = "SHIPCASED_MODEL",
+        default_value = model::DEFAULT_MODEL
+    )]
+    pub model: String,
+
+    /// Don't ask a model for the spoken lines: each section says its title.
+    #[arg(long)]
+    pub no_model: bool,
+
     /// The ffmpeg program that encodes the video.
     #[arg(
         long,
@@ -75,6 +112,10 @@ pub fn run(args: &VideoArgs) -> Result<(), String> {
         title: args.title.clone(),
         base_url: args.base_url.clone(),
         ffmpeg: args.ffmpeg.clone(),
+        pace: match args.pace {
+            PaceArg::Brisk => Pace::Brisk,
+            PaceArg::Steady => Pace::Steady,
+        },
     };
     // Trimmed: a secret pasted with a newline would otherwise be an invalid header.
     let key = env::var("ELEVENLABS_API_KEY")
@@ -103,7 +144,18 @@ pub fn run(args: &VideoArgs) -> Result<(), String> {
         .as_ref()
         .map(|voice| Narrator::new(voice, cache.clone()));
 
-    let made = make(&options, narrator.as_mut())?;
+    let model = writer_model(args);
+    let writer = model.as_ref().map(|model| ModelWriter {
+        model: model as &dyn Ask,
+        cache: cache.clone(),
+        usage: RefCell::default(),
+    });
+
+    let made = make(
+        &options,
+        narrator.as_mut(),
+        writer.as_ref().map(|writer| writer as &dyn Writer),
+    )?;
     for warning in &made.warnings {
         eprintln!("shipcased: warning: {warning}");
     }
@@ -123,6 +175,18 @@ pub fn run(args: &VideoArgs) -> Result<(), String> {
     if made.guide_text {
         println!("The text comes from the guide's steps.json.");
     }
+    if let Some(writer) = &writer {
+        let cost = writer
+            .usage
+            .borrow()
+            .as_ref()
+            .map_or_else(|| "from the cache".to_owned(), crate::guide_command::cost);
+        println!(
+            "{} of the sections' spoken lines were written by {} ({cost}).",
+            made.written_lines, args.model
+        );
+    }
+    println!("{} word(s) said in {:.0} s.", made.words, made.duration);
     match (&narrator, made.narrated) {
         (Some(narrator), true) => println!(
             "Narrated by {}: {} character(s) sent to ElevenLabs, {} clip(s) from the cache{}.",
@@ -137,4 +201,28 @@ pub fn run(args: &VideoArgs) -> Result<(), String> {
         _ => println!("No narration: the video is silent, with captions."),
     }
     Ok(())
+}
+
+/// The model that writes the spoken lines: only for a brisk video with a guide folder,
+/// and only when its key is set (a note says so otherwise).
+fn writer_model(args: &VideoArgs) -> Option<assertrust_judge::ModelJudge> {
+    if args.no_model || args.guide.is_none() || args.pace != PaceArg::Brisk {
+        return None;
+    }
+    if let Some(name) = model::key_variable(&args.model)
+        && env::var(name).unwrap_or_default().trim().is_empty()
+    {
+        eprintln!(
+            "shipcased: no {name}, so each section of the video says its title. Set it for \
+             spoken lines written by the model."
+        );
+        return None;
+    }
+    match model::connect(&args.model) {
+        Ok(model) => Some(model),
+        Err(err) => {
+            eprintln!("shipcased: warning: no model for the spoken lines: {err}");
+            None
+        }
+    }
 }

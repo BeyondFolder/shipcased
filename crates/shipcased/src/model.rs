@@ -32,7 +32,7 @@ pub fn connect(spec: &str) -> Result<ModelJudge, String> {
 
 /// The variable holding the key for `spec`'s provider. `None` for Ollama, which needs none,
 /// and for a provider assertrust doesn't know, which it then names.
-fn key_variable(spec: &str) -> Option<&'static str> {
+pub(crate) fn key_variable(spec: &str) -> Option<&'static str> {
     let provider = match spec.split_once('/') {
         Some((provider, _)) => provider,
         None if spec.starts_with("claude-") => "anthropic",

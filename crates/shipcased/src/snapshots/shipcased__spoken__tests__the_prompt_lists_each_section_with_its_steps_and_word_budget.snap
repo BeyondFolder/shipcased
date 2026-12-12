@@ -1,0 +1,17 @@
+---
+source: crates/shipcased/src/spoken.rs
+expression: prompt
+---
+# Video: Invoices
+
+## Create an invoice
+
+### Section starting at step 1: Start a new invoice (at most 6 words)
+- Click the + New invoice button.
+  You should see: The dialog is visible.
+
+### Section starting at step 3: no title (at most 8 words)
+- Type “980” in the Amount field.
+- Click the Create invoice button.
+
+Answer with sections 1, 3.

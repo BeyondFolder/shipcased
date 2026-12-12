@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use shipcased_video::{Narrator, Options, Tone, Voice, make};
+use shipcased_video::{Narrator, Options, Pace, Section, Tone, Voice, Writer, make};
 
 /// The demo's filter test (four steps), recorded with Playwright 1.66.
 fn trace() -> PathBuf {
@@ -35,6 +35,7 @@ fn options(out: &Path) -> Options {
         title: Some("Find unpaid invoices".to_owned()),
         base_url: None,
         ffmpeg: PathBuf::from("ffmpeg"),
+        pace: Pace::Steady,
     }
 }
 
@@ -55,6 +56,7 @@ fn probe(video: &Path) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).expect("ffprobe's JSON")
 }
 
+/// The steady pace: every step said.
 #[test]
 fn a_narrated_video_plays_with_its_captions() {
     if !have_ffmpeg() {
@@ -66,7 +68,7 @@ fn a_narrated_video_plays_with_its_captions() {
         seconds_per_char: 0.03,
     };
     let mut narrator = Narrator::new(&tone, None);
-    let made = make(&options(dir.path()), Some(&mut narrator)).expect("the video");
+    let made = make(&options(dir.path()), Some(&mut narrator), None).expect("the video");
     assert!(made.narrated && made.warnings.is_empty(), "{made:?}");
     assert_eq!((made.tests, made.steps), (1, 3));
 
@@ -122,7 +124,7 @@ fn a_failing_voice_gives_a_silent_video_with_a_warning() {
     }
     let dir = tempfile::tempdir().expect("temp dir");
     let mut narrator = Narrator::new(&Down, None);
-    let made = make(&options(dir.path()), Some(&mut narrator)).expect("the video");
+    let made = make(&options(dir.path()), Some(&mut narrator), None).expect("the video");
     assert!(!made.narrated);
     assert!(made.warnings[0].contains("503"), "{:?}", made.warnings);
     assert!(made.video.is_file() && made.captions.is_file());
@@ -135,6 +137,99 @@ fn a_missing_ffmpeg_is_an_error_that_says_so() {
         ffmpeg: PathBuf::from("/nonexistent/ffmpeg"),
         ..options(dir.path())
     };
-    let err = make(&options, None).expect_err("no ffmpeg");
+    let err = make(&options, None, None).expect_err("no ffmpeg");
     assert!(err.contains("needs ffmpeg"), "{err}");
+}
+
+/// The fixture's three steps are three `test.step` sections of one step each.
+fn brisk(out: &Path) -> Options {
+    Options {
+        pace: Pace::Brisk,
+        ..options(out)
+    }
+}
+
+/// Brisk, with no writer: each section says its title, over its steps, and the video is
+/// shorter than the steady one.
+#[test]
+fn a_brisk_video_says_each_section_title() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let tone = Tone {
+        seconds_per_char: 0.03,
+    };
+    let length = |options: &Options| {
+        let mut narrator = Narrator::new(&tone, None);
+        make(options, Some(&mut narrator), None).expect("the video")
+    };
+    let dir = tempfile::tempdir().expect("temp dir");
+    let brisk = length(&brisk(dir.path()));
+    assert!(brisk.narrated && brisk.warnings.is_empty(), "{brisk:?}");
+    let captions = std::fs::read_to_string(&brisk.captions).expect("the captions");
+    insta::assert_snapshot!(captions);
+    let other = tempfile::tempdir().expect("temp dir");
+    let steady = length(&options(other.path()));
+    assert!(
+        brisk.duration < steady.duration * 0.8,
+        "{} vs {}",
+        brisk.duration,
+        steady.duration
+    );
+}
+
+/// Writes a line for each section it is shown, plus `extra`.
+struct Lines {
+    extra: Vec<(usize, String)>,
+    seen: std::cell::RefCell<Vec<Section>>,
+}
+
+impl Writer for Lines {
+    fn lines(&self, _: &str, sections: &[Section]) -> Result<Vec<(usize, String)>, String> {
+        *self.seen.borrow_mut() = sections.to_vec();
+        let mut lines: Vec<_> = sections
+            .iter()
+            .map(|section| (section.key, format!("Line for {}.", section.key)))
+            .collect();
+        lines.extend(self.extra.clone());
+        Ok(lines)
+    }
+}
+
+#[test]
+fn a_writer_s_lines_are_said_by_section_and_one_that_adds_a_section_is_not_used() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("temp dir");
+    let writer = Lines {
+        extra: Vec::new(),
+        seen: Default::default(),
+    };
+    let made = make(&brisk(dir.path()), None, Some(&writer)).expect("the video");
+    assert_eq!(made.written_lines, 3);
+    let sections = writer.seen.borrow().clone();
+    let keys: Vec<usize> = sections.iter().map(|section| section.key).collect();
+    assert_eq!(keys, [1, 2, 3]);
+    assert_eq!(
+        sections[1].heading.as_deref(),
+        Some("Show only unpaid invoices")
+    );
+    let captions = std::fs::read_to_string(&made.captions).expect("the captions");
+    assert!(captions.contains("Line for 2."), "{captions}");
+
+    let adds = Lines {
+        extra: vec![(9, "A section the video doesn't have.".to_owned())],
+        seen: Default::default(),
+    };
+    let made = make(&brisk(dir.path()), None, Some(&adds)).expect("the video");
+    assert_eq!(made.written_lines, 0);
+    assert!(
+        made.warnings[0].contains("isn't in the video"),
+        "{:?}",
+        made.warnings
+    );
+    let captions = std::fs::read_to_string(&made.captions).expect("the captions");
+    assert!(captions.contains("Show only unpaid invoices"), "{captions}");
+    assert!(!captions.contains("Line for"), "{captions}");
 }

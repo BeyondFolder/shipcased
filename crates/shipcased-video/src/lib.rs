@@ -5,8 +5,10 @@
 //! video is made from the trace's own screencast frames, re-paced for a viewer: per step,
 //! the page before the action, a cursor moving to the recorded click point, the camera
 //! zooming towards the target, the click or the typing marked, then the result; a caption
-//! with the step's sentence, and a narration of it when there is a voice. Each scene lasts
-//! as long as its narration, so fast actions are slowed and long waits are cut.
+//! with the step's sentence, and a narration when there is a voice. By default
+//! ([`Pace::Brisk`]) the narration is one short line per section, said over that section's
+//! steps, which play quickly; [`Pace::Steady`] says every step, at the earlier pace. Scenes
+//! last at least as long as what is said over them, and long waits are cut.
 //!
 //! [`make`] writes `demo.mp4` (H.264 and AAC, 1280×720), `demo.vtt` (captions) and
 //! `poster.jpg`. Frames are drawn here and piped to `ffmpeg`, which must be installed.
@@ -14,6 +16,7 @@
 mod draw;
 mod encode;
 mod guide;
+mod lines;
 mod speech;
 mod timeline;
 
@@ -29,10 +32,11 @@ use shipcased_trace::{
 };
 
 use crate::draw::{ACCENT, Kit, Page, SLOT, Typing};
-use crate::timeline::{Beat, CROSSFADE, FPS, KEY_BADGE, RIPPLE, Scene, Shot, Size, ease};
+use crate::timeline::{Beat, FPS, Said, Scene, Shot, Size, Timing, ease};
 
 pub use crate::encode::check_ffmpeg;
 pub use crate::guide::plain;
+pub use crate::lines::{MAX_WORDS, Section, Writer};
 pub use crate::speech::{
     DEFAULT_VOICE, DEFAULT_VOICE_MODEL, ElevenLabs, Narrator, SAMPLE_RATE, Tone, Voice,
     default_cache,
@@ -52,6 +56,54 @@ pub struct Options {
     pub base_url: Option<String>,
     /// The ffmpeg program.
     pub ffmpeg: PathBuf,
+    pub pace: Pace,
+}
+
+/// How the video is paced and narrated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pace {
+    /// One short line per section, said over its steps, which play quickly; short cards.
+    #[default]
+    Brisk,
+    /// Every step said, at a slower pace, with the intro on the title card: for
+    /// training-style viewers.
+    Steady,
+}
+
+impl Pace {
+    fn timing(self) -> &'static Timing {
+        match self {
+            Pace::Brisk => &timeline::BRISK,
+            Pace::Steady => &timeline::STEADY,
+        }
+    }
+
+    /// The least time the title, test and end cards stay.
+    fn cards(self) -> (f64, f64, f64) {
+        match self {
+            Pace::Brisk => (1.6, 1.2, 1.5),
+            Pace::Steady => (3.0, 2.0, 3.0),
+        }
+    }
+
+    /// How long a line takes to read, when it isn't said.
+    fn reading_time(self, text: &str) -> f64 {
+        let chars = text.chars().count() as f64;
+        match (self, chars) {
+            (_, 0.0) => 0.0,
+            (Pace::Brisk, _) => 0.4 + chars / 18.0,
+            (Pace::Steady, _) => 0.6 + chars / 15.0,
+        }
+    }
+
+    /// The least time a step's caption stays on screen when the step isn't said on its
+    /// own (a brisk section's line covers it).
+    fn caption_time(self, text: &str) -> f64 {
+        match self {
+            Pace::Brisk => 0.3 + text.chars().count() as f64 / 40.0,
+            Pace::Steady => 0.0,
+        }
+    }
 }
 
 /// What [`make`] wrote.
@@ -68,6 +120,10 @@ pub struct Made {
     pub narrated: bool,
     /// Whether the text came from the guide's `steps.json`.
     pub guide_text: bool,
+    /// Words said (or, silent, captioned as said).
+    pub words: usize,
+    /// Sections whose line the writer wrote (the rest say their title).
+    pub written_lines: usize,
     /// Seconds spent drawing and encoding.
     pub render_seconds: f64,
     pub warnings: Vec<String>,
@@ -107,19 +163,48 @@ enum Look {
     },
 }
 
-/// A scene before timing: how it moves, what it shows, what is said.
+/// A scene before timing: how it moves, what it shows, its text.
 struct Part {
     shot: Shot,
     look: Look,
-    /// Said, and shown as the caption cue; empty for none.
+    /// A card's text, or a step's sentence (its caption); empty for none.
     text: String,
 }
 
-/// Makes the video. With a `narrator`, each scene's text is spoken; without one, or when
-/// the voice fails (a warning), the video is silent, with captions, paced for reading.
-pub fn make(options: &Options, narrator: Option<&mut Narrator>) -> Result<Made, String> {
+/// A section's steps, as parts.
+struct Group {
+    /// The part of its first step.
+    first: usize,
+    count: usize,
+    section: Section,
+}
+
+/// What [`plan`] makes.
+struct Plan {
+    title: String,
+    parts: Vec<Part>,
+    groups: Vec<Group>,
+}
+
+/// What is said (and captioned in `demo.vtt`) over some scenes.
+struct Line {
+    first: usize,
+    count: usize,
+    text: String,
+}
+
+/// Makes the video. With a `narrator`, the lines are spoken; without one, or when the voice
+/// fails (a warning), the video is silent, with captions, paced for reading. A `writer`
+/// writes a brisk video's section lines, checked as `lines.rs` says; without one, each
+/// section says its title.
+pub fn make(
+    options: &Options,
+    narrator: Option<&mut Narrator>,
+    writer: Option<&dyn Writer>,
+) -> Result<Made, String> {
     check_ffmpeg(&options.ffmpeg)?;
     let mut warnings = Vec::new();
+    let timing = options.pace.timing();
     let tests = read_tests(options, &mut warnings)?;
 
     let written = options.guide.as_deref().and_then(|dir| {
@@ -130,25 +215,27 @@ pub fn make(options: &Options, narrator: Option<&mut Narrator>) -> Result<Made, 
     });
 
     let mut pictures = Pictures::default();
-    let parts = plan(
+    let Plan {
+        title,
+        parts,
+        groups,
+    } = plan(
         options,
         &tests,
         written.as_ref(),
         &mut pictures,
         &mut warnings,
     )?;
+    let (lines, written_lines) = say(options.pace, &title, &parts, &groups, writer, &mut warnings);
 
     // The narration, or none.
-    let mut clips: Vec<Vec<i16>> = vec![Vec::new(); parts.len()];
+    let mut clips: Vec<Vec<i16>> = vec![Vec::new(); lines.len()];
     let narrated = match narrator {
         Some(narrator) => {
             let mut failed = None;
-            for (part, clip) in parts.iter().zip(clips.iter_mut()) {
-                if part.text.is_empty() {
-                    continue;
-                }
-                match narrator.speak(&spoken(&part.text)) {
-                    Ok(speech) => *clip = speech,
+            for (line, clip) in lines.iter().zip(clips.iter_mut()) {
+                match narrator.speak(&spoken(&line.text)) {
+                    Ok(speech) => *clip = trim_silence(speech),
                     Err(err) => {
                         failed = Some(err);
                         break;
@@ -165,19 +252,21 @@ pub fn make(options: &Options, narrator: Option<&mut Narrator>) -> Result<Made, 
         }
         None => false,
     };
-    let lengths: Vec<f64> = parts
+    let said: Vec<Said> = lines
         .iter()
         .zip(&clips)
-        .map(|(part, clip)| {
-            if narrated {
+        .map(|(line, clip)| Said {
+            first: line.first,
+            count: line.count,
+            seconds: if narrated {
                 clip.len() as f64 / f64::from(SAMPLE_RATE)
             } else {
-                reading_time(&part.text)
-            }
+                options.pace.reading_time(&line.text)
+            },
         })
         .collect();
     let shots: Vec<Shot> = parts.iter().map(|part| part.shot.clone()).collect();
-    let scenes = timeline::build(&shots, &lengths);
+    let scenes = timeline::build(&shots, &said, timing);
     let duration = scenes
         .last()
         .map_or(0.0, |scene| scene.start + scene.duration);
@@ -191,19 +280,26 @@ pub fn make(options: &Options, narrator: Option<&mut Narrator>) -> Result<Made, 
     // The audio track: each clip where its scene's narration starts; silence elsewhere.
     let mut audio = vec![0i16; (duration * f64::from(SAMPLE_RATE)).round() as usize];
     if narrated {
-        for (scene, clip) in scenes.iter().zip(&clips) {
-            let Some(at) = scene.speech_at else { continue };
+        for (line, clip) in lines.iter().zip(&clips) {
+            let Some(at) = scenes[line.first].speech_at else {
+                continue;
+            };
             let start = (at * f64::from(SAMPLE_RATE)).round() as usize;
             for (slot, sample) in audio.iter_mut().skip(start).zip(clip) {
                 *slot = *sample;
             }
         }
     }
-    let cues: Vec<(f64, f64, String)> = scenes
+    let cues: Vec<(f64, f64, String)> = lines
         .iter()
-        .zip(&parts)
-        .filter(|(_, part)| !part.text.is_empty())
-        .map(|(scene, part)| (scene.start, scene.start + scene.duration, part.text.clone()))
+        .map(|line| {
+            let last = &scenes[line.first + line.count - 1];
+            (
+                scenes[line.first].start,
+                last.start + last.duration,
+                line.text.clone(),
+            )
+        })
         .collect();
     write(&captions, encode::vtt(&cues).as_bytes())?;
 
@@ -223,9 +319,28 @@ pub fn make(options: &Options, narrator: Option<&mut Narrator>) -> Result<Made, 
         steps: tests.iter().map(|test| test.steps.len()).sum(),
         narrated,
         guide_text: written.is_some(),
+        words: lines
+            .iter()
+            .map(|line| spoken(&line.text).split_whitespace().count())
+            .sum(),
+        written_lines,
         render_seconds: started.elapsed().as_secs_f64(),
         warnings,
     })
+}
+
+/// A clip without the silence a voice leaves before and after the words (ElevenLabs': about
+/// a quarter of a second each side), keeping 60 ms: the pauses between lines are the
+/// timeline's.
+fn trim_silence(clip: Vec<i16>) -> Vec<i16> {
+    const QUIET: i16 = 330; // about -40 dBFS
+    let keep = (0.06 * f64::from(SAMPLE_RATE)) as usize;
+    let loud = |sample: &i16| sample.unsigned_abs() > QUIET.unsigned_abs();
+    let Some(first) = clip.iter().position(loud) else {
+        return clip;
+    };
+    let last = clip.iter().rposition(loud).unwrap_or(first);
+    clip[first.saturating_sub(keep)..(last + keep + 1).min(clip.len())].to_vec()
 }
 
 /// A caption as it is said: symbols standing alone as a label's icon ("+ New invoice", "×
@@ -241,13 +356,57 @@ fn spoken(text: &str) -> String {
         .join(" ")
 }
 
-/// How long a silent scene's text takes to read: about 15 characters a second.
-fn reading_time(text: &str) -> f64 {
-    if text.is_empty() {
-        0.0
-    } else {
-        0.6 + text.chars().count() as f64 / 15.0
+/// What is said, in order, and how many sections' lines the writer wrote. Steady: every
+/// card and step its own text. Brisk: the cards, then per section the writer's line, else
+/// its title, else (an untitled run of steps) each step's sentence.
+fn say(
+    pace: Pace,
+    title: &str,
+    parts: &[Part],
+    groups: &[Group],
+    writer: Option<&dyn Writer>,
+    warnings: &mut Vec<String>,
+) -> (Vec<Line>, usize) {
+    let own = |first: usize| Line {
+        first,
+        count: 1,
+        text: parts[first].text.clone(),
+    };
+    let mut lines: Vec<Line> = match pace {
+        Pace::Steady => (0..parts.len()).map(own).collect(),
+        Pace::Brisk => (0..parts.len())
+            .filter(|&i| !matches!(parts[i].look, Look::Step { .. }))
+            .map(own)
+            .collect(),
+    };
+    let mut written = 0;
+    if pace == Pace::Brisk {
+        let sections: Vec<Section> = groups.iter().map(|group| group.section.clone()).collect();
+        let checked = match writer.map(|writer| writer.lines(title, &sections)) {
+            Some(Ok(answer)) => lines::check(&sections, answer, warnings),
+            Some(Err(err)) => {
+                warnings.push(format!(
+                    "the model didn't write the spoken lines, so each section says its title:                      {err}"
+                ));
+                vec![None; groups.len()]
+            }
+            None => vec![None; groups.len()],
+        };
+        for (group, line) in groups.iter().zip(checked) {
+            written += usize::from(line.is_some());
+            match line.or_else(|| group.section.heading.clone()) {
+                Some(text) => lines.push(Line {
+                    first: group.first,
+                    count: group.count,
+                    text,
+                }),
+                None => lines.extend((group.first..group.first + group.count).map(own)),
+            }
+        }
+        lines.sort_by_key(|line| line.first);
     }
+    lines.retain(|line| !line.text.is_empty());
+    (lines, written)
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -316,14 +475,16 @@ impl Pictures {
 }
 
 /// The scenes: a title card, a card per test (when there are several), a scene per step,
-/// and an end card.
+/// and an end card; and the steps' sections.
 fn plan(
     options: &Options,
     tests: &[Test],
     written: Option<&guide::Written>,
     pictures: &mut Pictures,
     warnings: &mut Vec<String>,
-) -> Result<Vec<Part>, String> {
+) -> Result<Plan, String> {
+    let pace = options.pace;
+    let (title_card, test_card, end_card) = pace.cards();
     let title = options
         .title
         .clone()
@@ -332,12 +493,16 @@ fn plan(
             [only] => test_heading(&only.run),
             _ => "Usage guide".to_owned(),
         });
+    // Brisk: straight to the point, the title alone.
     let intro = written
         .and_then(|written| written.intro.as_deref())
+        .filter(|_| pace == Pace::Steady)
         .map(opening)
         .unwrap_or_default();
+    let mut groups = Vec::new();
+    let mut number = 0;
     let mut parts = vec![Part {
-        shot: Shot::Card { min: 3.0 },
+        shot: Shot::Card { min: title_card },
         look: Look::Title {
             title: title.clone(),
             intro: intro.clone(),
@@ -368,7 +533,7 @@ fn plan(
             .find_map(|step| picture(step.frame_after.or(step.frame_before), pictures));
         if tests.len() > 1 {
             parts.push(Part {
-                shot: Shot::Card { min: 2.0 },
+                shot: Shot::Card { min: test_card },
                 look: Look::Test {
                     label: format!("Part {} of {}", t + 1, tests.len()),
                     heading: heading.clone(),
@@ -383,6 +548,46 @@ fn plan(
                 test.label
             ));
         }
+
+        let first_part = parts.len();
+        groups.extend(
+            sections(
+                &test
+                    .steps
+                    .iter()
+                    .map(|step| step.group.as_slice())
+                    .collect::<Vec<_>>(),
+            )
+            .into_iter()
+            .map(|(start, count, titled)| Group {
+                first: first_part + start,
+                count,
+                section: Section {
+                    key: number + start + 1,
+                    test: heading.clone(),
+                    heading: titled
+                        .then(|| {
+                            written
+                                .and_then(|w| w.sections.get(&start))
+                                .cloned()
+                                .unwrap_or_else(|| test.steps[start].group.join(" › "))
+                        })
+                        .filter(|heading| !heading.is_empty()),
+                    steps: (start..start + count)
+                        .map(|i| {
+                            written
+                                .map_or_else(|| plain(&test.steps[i].text), |w| w.steps[i].clone())
+                        })
+                        .collect(),
+                    checks: test.steps[start..start + count]
+                        .iter()
+                        .flat_map(|step| step.expectations.iter().map(|line| plain(line)))
+                        .collect(),
+                    words: lines::budget(count),
+                },
+            }),
+        );
+        number += test.steps.len();
 
         let mut last: Option<usize> = None;
         for (i, step) in test.steps.iter().enumerate() {
@@ -466,6 +671,7 @@ fn plan(
                     point,
                     changed,
                     typed,
+                    read: pace.caption_time(&sentence),
                 }),
                 look: Look::Step {
                     before,
@@ -491,11 +697,47 @@ fn plan(
         n => format!("{n} tests, {steps} steps, from the app's end-to-end tests"),
     };
     parts.push(Part {
-        shot: Shot::Card { min: 3.0 },
-        look: Look::End { title, summary },
+        shot: Shot::Card { min: end_card },
+        look: Look::End {
+            title: title.clone(),
+            summary,
+        },
         text: String::new(),
     });
-    Ok(parts)
+    Ok(Plan {
+        title,
+        parts,
+        groups,
+    })
+}
+
+/// A test's sections: its `test.step`s (consecutive steps of the same group), and in what
+/// no `test.step` covers, runs of up to three steps. `(first step, steps, titled)`.
+/// `groups` are the steps' `test.step` titles.
+fn sections(groups: &[&[String]]) -> Vec<(usize, usize, bool)> {
+    const RUN: usize = 3;
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < groups.len() {
+        let mut end = start + 1;
+        while end < groups.len() && groups[end] == groups[start] {
+            end += 1;
+        }
+        if groups[start].is_empty() {
+            // Even runs: 7 steps are 3, 2 and 2, not 3, 3 and 1.
+            let runs = (end - start).div_ceil(RUN);
+            let mut at = start;
+            for k in 0..runs {
+                let count = (end - at) / (runs - k) + usize::from((end - at) % (runs - k) > 0);
+                out.push((at, count, false));
+                at += count;
+            }
+        } else {
+            out.push((start, end - start, true));
+        }
+        start = end;
+    }
+    out
 }
 
 /// The index of the first step of the section step `i` is in.
@@ -678,6 +920,7 @@ fn render(
     poster: &Path,
 ) -> Result<(), String> {
     let kit = Kit::new();
+    let timing = options.pace.timing();
     let backdrop = pictures.images.first();
     let mut encoder = encode::Encoder::start(&options.ffmpeg, wav, video)?;
     let mut previous: Option<RgbImage> = None;
@@ -712,12 +955,14 @@ fn render(
             // A settled frame is the one before it.
             let settled = f > 0 && t - 1.0 / f64::from(FPS) >= scene.settle;
             if !settled && let (Some(motion), Some(bar)) = (&scene.motion, &bar) {
-                step_frame(&kit, &mut frame, motion, &part.look, bar, pictures, t);
+                step_frame(
+                    &kit, &mut frame, motion, &part.look, bar, pictures, timing, t,
+                );
             }
             match &previous {
-                Some(previous) if t < CROSSFADE => {
+                Some(previous) if t < timing.crossfade => {
                     fade.copy_from_slice(previous);
-                    draw::crossfade(&mut fade, &frame, ease(t / CROSSFADE));
+                    draw::crossfade(&mut fade, &frame, ease(t / timing.crossfade));
                     encoder.frame(&fade)?;
                 }
                 _ => encoder.frame(&frame)?,
@@ -729,6 +974,7 @@ fn render(
 }
 
 /// Draws a step scene at `t` seconds into it.
+#[allow(clippy::too_many_arguments)]
 fn step_frame(
     kit: &Kit,
     frame: &mut RgbImage,
@@ -736,6 +982,7 @@ fn step_frame(
     look: &Look,
     bar: &RgbImage,
     pictures: &Pictures,
+    timing: &Timing,
     t: f64,
 ) {
     let Look::Step {
@@ -799,9 +1046,9 @@ fn step_frame(
     }
     if let Some((at, point)) = motion.press
         && t >= at
-        && t <= at + RIPPLE
+        && t <= at + timing.ripple
     {
-        let p = (t - at) / RIPPLE;
+        let p = (t - at) / timing.ripple;
         let centre = draw::to_video(camera, point);
         let radius = 10.0 + 34.0 * (1.0 - (1.0 - p).powi(3));
         draw::ring(frame, centre, radius, 4.0, ACCENT, 1.0 - p, clip);
@@ -819,10 +1066,10 @@ fn step_frame(
     }
     if let (Some(at), Some(key)) = (motion.key_at, key)
         && t >= at
-        && t <= at + KEY_BADGE
+        && t <= at + timing.key_badge
     {
-        let alpha =
-            progress((at, at + 0.12)) * (1.0 - progress((at + KEY_BADGE - 0.3, at + KEY_BADGE)));
+        let badge = timing.key_badge;
+        let alpha = progress((at, at + 0.12)) * (1.0 - progress((at + badge - 0.3, at + badge)));
         let anchor = anchor.map_or(
             (SLOT.x + SLOT.width / 2.0, SLOT.y + SLOT.height - 90.0),
             |rect| {
@@ -849,6 +1096,41 @@ fn jpeg(image: &RgbImage) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sections_are_the_test_steps_and_even_runs_of_up_to_three_untitled_steps() {
+        let open = vec!["Open".to_owned()];
+        let fill = vec!["Fill".to_owned()];
+        let none: Vec<String> = Vec::new();
+        let groups: Vec<&[String]> = vec![&open, &fill, &fill, &fill, &fill];
+        assert_eq!(
+            sections(&groups),
+            [(0, 1, true), (1, 4, true)],
+            "a long titled section stays whole"
+        );
+        let untitled: Vec<&[String]> = vec![&none; 7];
+        assert_eq!(
+            sections(&untitled),
+            [(0, 3, false), (3, 2, false), (5, 2, false)]
+        );
+        let mixed: Vec<&[String]> = vec![&none, &open, &none, &none];
+        assert_eq!(
+            sections(&mixed),
+            [(0, 1, false), (1, 1, true), (2, 2, false)]
+        );
+    }
+
+    #[test]
+    fn silence_around_a_clip_is_trimmed_to_a_little() {
+        let keep = (0.06 * f64::from(SAMPLE_RATE)) as usize;
+        let mut clip = vec![0i16; 6000];
+        clip.extend([2000, -2000, 1500]);
+        clip.extend(vec![10i16; 9000]);
+        let trimmed = trim_silence(clip);
+        assert_eq!(trimmed.len(), keep + 3 + keep);
+        assert_eq!(trimmed[keep], 2000);
+        assert_eq!(trim_silence(vec![0; 10]), vec![0; 10], "all quiet: kept");
+    }
 
     #[test]
     fn icons_standing_alone_are_not_said() {

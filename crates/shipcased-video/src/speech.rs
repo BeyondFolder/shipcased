@@ -7,10 +7,11 @@ use std::time::Duration;
 /// The narration's sample rate: what ElevenLabs' `pcm_24000` returns, on every plan.
 pub const SAMPLE_RATE: u32 = 24_000;
 
-/// ElevenLabs' default voice and model for shipcased: a calm, clear premade voice
-/// ("George") that every account has, and the model ElevenLabs recommends for narration.
-pub const DEFAULT_VOICE: &str = "JBFqnCBsd6RMkjVDRZzb";
-pub const DEFAULT_VOICE_MODEL: &str = "eleven_multilingual_v2";
+/// ElevenLabs' default voice and model for shipcased: a natural, conversational premade
+/// voice ("Chris") that every account has, and ElevenLabs' newest model, the most natural
+/// (`docs/video.md`, "Voice").
+pub const DEFAULT_VOICE: &str = "iP95p4xoKVk53GoZ742B";
+pub const DEFAULT_VOICE_MODEL: &str = "eleven_v4";
 
 /// Something that turns text into speech: 16-bit mono samples at [`SAMPLE_RATE`].
 pub trait Voice {

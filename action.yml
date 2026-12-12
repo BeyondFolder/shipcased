@@ -45,6 +45,9 @@ inputs:
   voice:
     description: "The ElevenLabs voice id that narrates the video. By default, shipcased's."
     default: ""
+  pace:
+    description: "How the video is paced and narrated: `brisk` (default) says one short line per section, written by the model with `anthropic-api-key`, over quick steps; `steady` says every step, more slowly, for training-style viewers."
+    default: "brisk"
 
 outputs:
   guide-url:
@@ -108,9 +111,9 @@ runs:
       with:
         path: ${{ steps.run.outputs.page }}
         archive: false
-    # The demo video, after the guide (it reuses the guide's text). Narration clips are
-    # cached across runs by a hash of their text and voice, so an unchanged step costs
-    # nothing the next time.
+    # The demo video, after the guide (it reuses the guide's text; the model writes its
+    # spoken lines). Narration clips and those lines are cached across runs by a hash of
+    # their text and voice (or prompt), so an unchanged section costs nothing the next time.
     - name: Restore the narration cache
       if: inputs.video == 'true'
       uses: actions/cache@v6
@@ -128,7 +131,11 @@ runs:
         INPUT_OUT: ${{ inputs.out }}
         INPUT_BASE_URL: ${{ inputs.base-url }}
         INPUT_VOICE: ${{ inputs.voice }}
+        INPUT_PACE: ${{ inputs.pace }}
         INPUT_ELEVENLABS_API_KEY: ${{ inputs.elevenlabs-api-key }}
+        INPUT_API_KEY: ${{ inputs.anthropic-api-key }}
+        INPUT_NO_MODEL: ${{ inputs.no-model }}
+        INPUT_MODEL: ${{ inputs.model }}
         VIDEO_OUT: ${{ runner.temp }}/${{ inputs.artifact-name }}-video
         SPEECH_CACHE: ${{ runner.temp }}/shipcased-speech
     - name: Upload the demo video

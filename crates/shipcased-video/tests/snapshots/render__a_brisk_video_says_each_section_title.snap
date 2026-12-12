@@ -1,0 +1,17 @@
+---
+source: crates/shipcased-video/tests/render.rs
+expression: captions
+---
+WEBVTT
+
+00:00:00.000 --> 00:00:01.600
+Find unpaid invoices
+
+00:00:01.600 --> 00:00:02.733
+Open the invoices page
+
+00:00:02.733 --> 00:00:04.533
+Show only unpaid invoices
+
+00:00:04.533 --> 00:00:06.400
+Search for a customer

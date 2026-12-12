@@ -27,6 +27,20 @@ fi
 if [[ -n "${INPUT_VOICE:-}" ]]; then
   args+=(--voice "$INPUT_VOICE")
 fi
+if [[ -n "${INPUT_PACE:-}" ]]; then
+  args+=(--pace "$INPUT_PACE")
+fi
+if [[ -n "${INPUT_MODEL:-}" ]]; then
+  args+=(--model "$INPUT_MODEL")
+fi
+# The model writes the spoken lines with the guide's key; without one, each section says
+# its title.
+model_key=$(printf '%s' "${INPUT_API_KEY:-}" | tr -d '[:space:]')
+if [[ "${INPUT_NO_MODEL:-false}" == "true" || -z "$model_key" ]]; then
+  args+=(--no-model)
+else
+  export ANTHROPIC_API_KEY=$model_key
+fi
 # A secret pasted with a line break around it still works.
 key=$(printf '%s' "${INPUT_ELEVENLABS_API_KEY:-}" | tr -d '[:space:]')
 if [[ -n "$key" ]]; then

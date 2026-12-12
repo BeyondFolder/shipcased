@@ -2485,6 +2485,7 @@ dependencies = [
  "insta",
  "serde",
  "serde_json",
+ "sha1_smol",
  "shipcased-trace",
  "shipcased-video",
  "tempfile",

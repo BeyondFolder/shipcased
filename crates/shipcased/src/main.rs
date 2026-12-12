@@ -12,6 +12,7 @@ mod guide_command;
 mod model;
 mod release_note;
 mod render;
+mod spoken;
 mod video_command;
 mod write;
 

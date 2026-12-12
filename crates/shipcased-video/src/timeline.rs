@@ -16,24 +16,66 @@ pub const MAX_ZOOM: f64 = 1.8;
 /// The share of the view a small target may fill, at most, along either axis.
 const FILL: f64 = 0.4;
 
-/// Narration starts this long after its scene does.
-pub const SPEECH_DELAY: f64 = 0.25;
-/// Scenes blend into each other over this long, at their start.
-pub const CROSSFADE: f64 = 0.3;
-/// Time after the narration ends before the next scene.
-const TAIL: f64 = 0.45;
-/// The cursor's and camera's move to the target.
-const MOVE: f64 = 0.8;
-/// Before and after pictures blend over this long.
-const SWAP: f64 = 0.25;
-/// The camera's move to show what changed, after the action.
-const REVEAL_MOVE: f64 = 0.7;
-/// The least time the result stays on screen after the action's animations end.
-const HOLD: f64 = 0.8;
-/// The click's ring.
-pub const RIPPLE: f64 = 0.5;
-/// How long a pressed key's badge stays.
-pub const KEY_BADGE: f64 = 1.2;
+/// How fast a video moves: how long each part of a scene takes, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Timing {
+    /// Narration starts this long after its first scene does.
+    pub speech_delay: f64,
+    /// Scenes blend into each other over this long, at their start.
+    pub crossfade: f64,
+    /// Time after the narration ends before the next line's scene.
+    pub tail: f64,
+    /// The cursor's and camera's move to the target.
+    pub move_to: f64,
+    /// Before and after pictures blend over this long.
+    pub swap: f64,
+    /// The camera's move to show what changed, after the action.
+    pub reveal: f64,
+    /// The least time the result stays on screen after the action's animations end.
+    pub hold: f64,
+    /// The click's ring.
+    pub ripple: f64,
+    /// How long a pressed key's badge stays.
+    pub key_badge: f64,
+    /// A clicked element's box stays this long after the page reacts.
+    pub linger: f64,
+    /// Typing: seconds per character, and the shortest and longest it takes.
+    pub per_char: f64,
+    pub typing: (f64, f64),
+}
+
+/// The earlier pacing, for a narration of every step (training-style viewers).
+pub const STEADY: Timing = Timing {
+    speech_delay: 0.25,
+    crossfade: 0.3,
+    tail: 0.45,
+    move_to: 0.8,
+    swap: 0.25,
+    reveal: 0.7,
+    hold: 0.8,
+    ripple: 0.5,
+    key_badge: 1.2,
+    linger: 0.3,
+    per_char: 0.06,
+    typing: (0.4, 1.2),
+};
+
+/// The default: quick moves and typing, short holds, a narration per section
+/// (`docs/video.md`).
+pub const BRISK: Timing = Timing {
+    speech_delay: 0.15,
+    crossfade: 0.2,
+    tail: 0.3,
+    move_to: 0.45,
+    swap: 0.2,
+    reveal: 0.45,
+    hold: 0.35,
+    ripple: 0.4,
+    key_badge: 0.8,
+    linger: 0.15,
+    per_char: 0.025,
+    typing: (0.2, 0.6),
+};
 
 /// A picture's size in pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,6 +106,19 @@ pub struct Beat {
     pub changed: Option<Rect>,
     /// Characters typed, for the typing animation.
     pub typed: usize,
+    /// The least time its caption stays on screen, to be read (0 when it is said).
+    pub read: f64,
+}
+
+/// A narration line (or a silent caption's reading time) and the scenes it covers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Said {
+    /// The index of its first scene.
+    pub first: usize,
+    /// How many scenes it covers, at least one.
+    pub count: usize,
+    /// How long it is said (or takes to read).
+    pub seconds: f64,
 }
 
 /// One scene of the video.
@@ -282,38 +337,54 @@ fn frames(seconds: f64) -> f64 {
     (seconds * f64::from(FPS) - 1e-9).ceil().max(1.0) / f64::from(FPS)
 }
 
-/// Lays the scenes out in time. `speech[i]` is the length of scene `i`'s narration in
-/// seconds (0 for none): a scene lasts at least as long as its narration plus a pause.
-/// Each test starts with a card, which resets the camera and the cursor.
-pub fn build(shots: &[Shot], speech: &[f64]) -> Vec<Scene> {
-    let mut scenes = Vec::with_capacity(shots.len());
-    let mut start = 0.0;
+/// Lays the scenes out in time. Each line in `said` starts with its first scene and must be
+/// over before the scene after its last: when the scenes' own animations are shorter, they
+/// share the difference. Each test starts with a card, which resets the camera and the
+/// cursor.
+pub fn build(shots: &[Shot], said: &[Said], timing: &Timing) -> Vec<Scene> {
     let mut camera: Option<Rect> = None;
     let mut cursor: Option<Point> = None;
-    for (shot, &speech) in shots.iter().zip(speech) {
-        let spoken = speech > 0.0;
-        let needs = if spoken {
-            SPEECH_DELAY + speech + TAIL
-        } else {
-            0.0
-        };
-        let (duration, settle, motion) = match shot {
+    let mut planned: Vec<(f64, f64, Option<Motion>)> = shots
+        .iter()
+        .map(|shot| match shot {
             Shot::Card { min } => {
                 camera = None;
                 cursor = None;
-                (min.max(needs), CROSSFADE, None)
+                (*min, timing.crossfade, None)
             }
             Shot::Step(beat) => {
-                let (motion, settle) = step_motion(beat, &mut camera, &mut cursor);
-                ((settle + HOLD).max(needs), settle, Some(motion))
+                let (motion, settle) = step_motion(beat, &mut camera, &mut cursor, timing);
+                ((settle + timing.hold).max(beat.read), settle, Some(motion))
             }
-        };
+        })
+        .collect();
+
+    let mut speech_at = vec![false; shots.len()];
+    for line in said {
+        let scenes = line.first..(line.first + line.count.max(1)).min(shots.len());
+        if line.seconds <= 0.0 || scenes.is_empty() {
+            continue;
+        }
+        speech_at[line.first] = true;
+        let needs = timing.speech_delay + line.seconds + timing.tail;
+        let has: f64 = planned[scenes.clone()].iter().map(|(d, _, _)| d).sum();
+        if needs > has {
+            let more = (needs - has) / scenes.len() as f64;
+            for (duration, _, _) in &mut planned[scenes] {
+                *duration += more;
+            }
+        }
+    }
+
+    let mut scenes = Vec::with_capacity(shots.len());
+    let mut start = 0.0;
+    for ((duration, settle, motion), spoken) in planned.into_iter().zip(speech_at) {
         let duration = frames(duration);
         scenes.push(Scene {
             start,
             duration,
-            speech_at: spoken.then_some(start + SPEECH_DELAY),
-            settle: settle.max(CROSSFADE),
+            speech_at: spoken.then_some(start + timing.speech_delay),
+            settle: settle.max(timing.crossfade),
             motion,
         });
         // Sums of whole frames stay on frame boundaries; rounding keeps them exact.
@@ -328,7 +399,9 @@ fn step_motion(
     beat: &Beat,
     camera: &mut Option<Rect>,
     cursor: &mut Option<Point>,
+    timing: &Timing,
 ) -> (Motion, f64) {
+    let move_to = timing.move_to;
     let full = full_view(beat.size);
     let from = camera.unwrap_or(full);
     let target = aim(beat);
@@ -344,18 +417,19 @@ fn step_motion(
             x: tip.x.max(beat.size.width * 0.5),
             y: beat.size.height * 0.92,
         });
-        Track::new(vec![(0.0, start), (MOVE, tip)])
+        Track::new(vec![(0.0, start), (move_to, tip)])
     });
     let cursor_track = cursor_track.or(cursor.map(|at| Track::new(vec![(0.0, at)])));
 
-    let act = if navigation { 0.0 } else { MOVE };
+    let act = if navigation { 0.0 } else { move_to };
     let mut press = None;
     let mut typing = None;
     let mut key_at = None;
     let swap_start = match beat.kind {
         ActionKind::Navigate | ActionKind::GoBack => 0.0,
         ActionKind::Fill | ActionKind::Type => {
-            let length = (beat.typed as f64 * 0.06).clamp(0.4, 1.2);
+            let length =
+                (beat.typed as f64 * timing.per_char).clamp(timing.typing.0, timing.typing.1);
             typing = Some((act + 0.1, act + 0.1 + length));
             act + 0.1 + length
         }
@@ -369,18 +443,18 @@ fn step_motion(
             act + 0.25
         }
     };
-    let swap = (swap_start, swap_start + SWAP);
+    let swap = (swap_start, swap_start + timing.swap);
 
     // After the action, the camera moves out to show what changed when it's out of view.
-    let mut keys = vec![(0.0, from), (MOVE, to)];
+    let mut keys = vec![(0.0, from), (move_to, to)];
     let mut end = swap.1;
     if let Some(changed) = beat.changed
         && !contains(to, changed)
     {
         let result = target.map_or(full, |target| focus(union(target, changed), beat.size));
         keys.push((swap.1 + 0.1, to));
-        keys.push((swap.1 + 0.1 + REVEAL_MOVE, result));
-        end = swap.1 + 0.1 + REVEAL_MOVE;
+        keys.push((swap.1 + 0.1 + timing.reveal, result));
+        end = swap.1 + 0.1 + timing.reveal;
     }
     let camera_track = Track::new(keys);
     *camera = Some(camera_track.at(f64::INFINITY));
@@ -391,15 +465,19 @@ fn step_motion(
     let clicked = press.is_some();
     let highlight = beat.target.filter(|_| !navigation).map(|target| {
         // A click's box goes once the page reacts; a field's stays.
-        let until = if clicked { swap.1 + 0.3 } else { f64::INFINITY };
-        (target, MOVE * 0.5, until)
+        let until = if clicked {
+            swap.1 + timing.linger
+        } else {
+            f64::INFINITY
+        };
+        (target, move_to * 0.5, until)
     });
-    let mut settle = end.max(MOVE);
+    let mut settle = end.max(move_to);
     if let Some((at, _)) = press {
-        settle = settle.max(at + RIPPLE);
+        settle = settle.max(at + timing.ripple);
     }
     if let Some(at) = key_at {
-        settle = settle.max(at + KEY_BADGE);
+        settle = settle.max(at + timing.key_badge);
     }
     if let Some((_, _, until)) = highlight
         && until.is_finite()
@@ -523,8 +601,24 @@ mod tests {
             point: Some(point),
             changed: None,
             typed: 0,
+            read: 0.0,
         })
     }
+
+    /// One line per scene with narration, as the steady pace says every step.
+    fn each(speech: &[f64]) -> Vec<Said> {
+        speech
+            .iter()
+            .enumerate()
+            .map(|(first, &seconds)| Said {
+                first,
+                count: 1,
+                seconds,
+            })
+            .collect()
+    }
+
+    const MOVE: f64 = STEADY.move_to;
 
     #[test]
     fn scenes_follow_their_narration_and_start_on_frames() {
@@ -535,14 +629,15 @@ mod tests {
             click(button, Point { x: 1175.0, y: 46.0 }),
             Shot::Card { min: 2.5 },
         ];
-        let scenes = build(&shots, &[4.0, 0.0, 6.2, 0.0]);
+        let scenes = build(&shots, &each(&[4.0, 0.0, 6.2, 0.0]), &STEADY);
+        let (delay, tail) = (STEADY.speech_delay, STEADY.tail);
         // A card at least its minimum, or its narration with the pauses around it.
-        assert!((scenes[0].duration - (SPEECH_DELAY + 4.0 + TAIL)).abs() < 0.04);
+        assert!((scenes[0].duration - (delay + 4.0 + tail)).abs() < 0.04);
         // A silent step lasts its animation and a hold.
-        assert!(scenes[1].duration >= scenes[1].settle + HOLD - 1e-9);
+        assert!(scenes[1].duration >= scenes[1].settle + STEADY.hold - 1e-9);
         assert!(scenes[1].duration < 3.0);
         // A long narration stretches the step.
-        assert!(scenes[2].duration >= SPEECH_DELAY + 6.2 + TAIL - 1e-9);
+        assert!(scenes[2].duration >= delay + 6.2 + tail - 1e-9);
         assert_eq!(scenes[3].duration, 2.5);
         for pair in scenes.windows(2) {
             assert!((pair[0].start + pair[0].duration - pair[1].start).abs() < 1e-9);
@@ -551,7 +646,7 @@ mod tests {
             let frames = scene.start * f64::from(FPS);
             assert!((frames - frames.round()).abs() < 1e-6, "{}", scene.start);
         }
-        assert_eq!(scenes[2].speech_at, Some(scenes[2].start + SPEECH_DELAY));
+        assert_eq!(scenes[2].speech_at, Some(scenes[2].start + delay));
         assert_eq!(scenes[1].speech_at, None);
     }
 
@@ -563,7 +658,7 @@ mod tests {
             click(rect(60.0, 580.0, 80.0, 40.0), first),
             click(rect(850.0, 60.0, 100.0, 40.0), second),
         ];
-        let scenes = build(&shots, &[0.0, 0.0]);
+        let scenes = build(&shots, &[], &STEADY);
         let motion = scenes[1].motion.as_ref().expect("a step");
         let cursor = motion.cursor.as_ref().expect("a cursor");
         assert_eq!(cursor.at(0.0), first);
@@ -592,7 +687,7 @@ mod tests {
                 Shot::Card { .. } => unreachable!(),
             }
         });
-        let scenes = build(&[shot], &[0.0]);
+        let scenes = build(&[shot], &[], &STEADY);
         let motion = scenes[0].motion.as_ref().expect("a step");
         let end = motion.camera.at(scenes[0].duration);
         assert!(contains(end, dialog) && contains(end, button));
@@ -609,8 +704,9 @@ mod tests {
             point: None,
             changed: None,
             typed: 18,
+            read: 0.0,
         });
-        let scenes = build(&[shot], &[0.0]);
+        let scenes = build(&[shot], &[], &STEADY);
         let motion = scenes[0].motion.as_ref().expect("a step");
         let (from, to) = motion.typing.expect("typing");
         let (swap, _) = motion.swap.expect("a swap");
@@ -633,10 +729,92 @@ mod tests {
             point: None,
             changed: None,
             typed: 0,
+            read: 0.0,
         });
-        let scenes = build(&[shot], &[2.0]);
+        let scenes = build(&[shot], &each(&[2.0]), &STEADY);
         let motion = scenes[0].motion.as_ref().expect("a step");
         assert_eq!(motion.camera.at(5.0), full_view(HD));
         assert!(motion.cursor.is_none() && motion.swap.is_none());
+    }
+
+    fn typing(typed: usize) -> Shot {
+        Shot::Step(Beat {
+            kind: ActionKind::Fill,
+            size: HD,
+            target: Some(rect(400.0, 300.0, 300.0, 36.0)),
+            point: None,
+            changed: None,
+            typed,
+            read: 0.0,
+        })
+    }
+
+    #[test]
+    fn brisk_types_faster_and_holds_shorter() {
+        let length = |timing: &Timing| {
+            let scenes = build(&[typing(18)], &[], timing);
+            let (from, to) = scenes[0]
+                .motion
+                .as_ref()
+                .and_then(|m| m.typing)
+                .expect("typing");
+            (to - from, scenes[0].duration)
+        };
+        let (steady_typing, steady) = length(&STEADY);
+        let (brisk_typing, brisk) = length(&BRISK);
+        assert!(brisk_typing <= steady_typing / 2.0 + 1e-9, "{brisk_typing}");
+        assert!(brisk < steady * 0.65, "{brisk} vs {steady}");
+        assert!(brisk < 2.0, "{brisk}");
+    }
+
+    /// A section's line plays over its steps; a long line stretches all of them evenly,
+    /// and a short one leaves them at their own pace.
+    #[test]
+    fn a_line_covers_the_scenes_of_its_section() {
+        let button = rect(1106.0, 28.0, 138.0, 36.0);
+        let at = Point { x: 1175.0, y: 46.0 };
+        let shots = [click(button, at), typing(5), typing(5), click(button, at)];
+        let own = build(&shots, &[], &BRISK);
+        let short = build(
+            &shots,
+            &[Said {
+                first: 0,
+                count: 3,
+                seconds: 1.0,
+            }],
+            &BRISK,
+        );
+        for (a, b) in own.iter().zip(&short) {
+            assert!((a.duration - b.duration).abs() < 1e-9);
+        }
+        assert_eq!(short[0].speech_at, Some(BRISK.speech_delay));
+        assert!(short[1].speech_at.is_none() && short[3].speech_at.is_none());
+
+        let long = build(
+            &shots,
+            &[Said {
+                first: 0,
+                count: 3,
+                seconds: 8.0,
+            }],
+            &BRISK,
+        );
+        let covered: f64 = long[..3].iter().map(|scene| scene.duration).sum();
+        assert!(covered >= BRISK.speech_delay + 8.0 + BRISK.tail - 1e-9);
+        assert!(covered < BRISK.speech_delay + 8.0 + BRISK.tail + 0.1);
+        let grew: Vec<f64> = (0..3).map(|i| long[i].duration - own[i].duration).collect();
+        assert!(grew.iter().all(|g| (g - grew[0]).abs() < 0.05), "{grew:?}");
+        assert!((long[3].duration - own[3].duration).abs() < 1e-9);
+        assert!((long[3].start - covered).abs() < 1e-9);
+    }
+
+    /// A step whose caption is read, not said, stays long enough to read it.
+    #[test]
+    fn a_step_lasts_as_long_as_its_caption_needs() {
+        let Shot::Step(beat) = typing(3) else {
+            unreachable!()
+        };
+        let scenes = build(&[Shot::Step(Beat { read: 3.0, ..beat })], &[], &BRISK);
+        assert!((scenes[0].duration - 3.0).abs() < 0.04);
     }
 }
