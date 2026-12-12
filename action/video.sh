@@ -20,6 +20,8 @@ if ! command -v ffmpeg >/dev/null; then
   fi
 fi
 
+# INPUT_TRACE comes from the action's env; shellcheck takes it for a typo of INPUT_PACE.
+# shellcheck disable=SC2153
 args=(video --trace "$INPUT_TRACE" --guide "$INPUT_OUT" --out "$VIDEO_OUT")
 if [[ -n "${INPUT_BASE_URL:-}" ]]; then
   args+=(--base-url "$INPUT_BASE_URL")
