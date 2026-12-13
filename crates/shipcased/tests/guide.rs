@@ -5,8 +5,8 @@ mod common;
 use std::fs;
 
 use common::{
-    copy_trace_without, create_invoice_trace, demo_results, edit_trace, guide, in_events, read,
-    shipcased,
+    copy_trace_without, create_invoice_trace, demo_results, edit_trace, guide, in_events,
+    in_runner_events, read, shipcased, with_test_error,
 };
 
 #[test]
@@ -217,13 +217,14 @@ fn a_failed_test_is_left_out_and_only_the_last_retry_counts() {
     let results = dir.path().join("test-results");
     // The create-invoice test failed its last check ("Row reads Paid") on the first try and
     // passed on the retry; the filter test failed outright.
+    // As Playwright records a failure: the call's error in both event files, and the test's
+    // own error in the runner's.
     let failed_check = |name: &str, bytes| {
-        Some(in_events(
-            name,
-            bytes,
-            r#"{"type":"after","callId":"hdyh@75","#,
-            r#"{"type":"after","callId":"hdyh@75","error":{"message":"expected Paid"},"#,
-        ))
+        let from = r#"{"type":"after","callId":"hdyh@75","#;
+        let to = r#"{"type":"after","callId":"hdyh@75","error":{"message":"expected Paid"},"#;
+        let bytes = in_events(name, bytes, from, to);
+        let bytes = in_runner_events(name, bytes, from, to);
+        Some(with_test_error(name, bytes, "expected Paid"))
     };
     let create = results.join("create-chromium/trace.zip");
     edit_trace(&create_invoice_trace(), &create, failed_check);
@@ -239,12 +240,13 @@ fn a_failed_test_is_left_out_and_only_the_last_retry_counts() {
         &filter,
         &results.join("filter-chromium/trace.zip"),
         |name, bytes| {
-            Some(in_events(
+            let bytes = in_events(
                 name,
                 bytes,
                 r#""type":"after","callId":"#,
                 r#""type":"after","error":{"message":"Timed out"},"callId":"#,
-            ))
+            );
+            Some(with_test_error(name, bytes, "Timed out"))
         },
     );
 
@@ -272,6 +274,55 @@ fn a_failed_test_is_left_out_and_only_the_last_retry_counts() {
     ]);
     assert_eq!(run.code, 2, "{run:#?}");
     assert!(run.stderr.contains("no passing test"), "{run:#?}");
+}
+
+/// A call that threw inside a passing test (a fixture's `waitForResponse` with a short
+/// timeout in a `try`, here a key press) leaves an error on the call, in both event files,
+/// but none on the test: the test is kept, without that call as a step. Without the test
+/// runner's events there is no telling it was caught, so the test is left out.
+#[test]
+fn an_error_the_test_caught_keeps_the_test_without_that_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let filter =
+        demo_results().join("invoices-filter-to-see-only-unpaid-invoices-chromium/trace.zip");
+    let caught = |name: &str, bytes| {
+        let from = r#"{"type":"after","callId":"hdyh@171","#;
+        let to = r#"{"type":"after","callId":"hdyh@171","error":{"message":"Timeout 2000ms exceeded."},"#;
+        let bytes = in_events(name, bytes, from, to);
+        in_runner_events(name, bytes, from, to)
+    };
+    let trace = dir.path().join("filter/trace.zip");
+    edit_trace(&filter, &trace, |name, bytes| Some(caught(name, bytes)));
+    let out = dir.path().join("out");
+    let run = guide(&trace, &out);
+    assert!(!run.stderr.contains("skipped"), "{run:#?}");
+    let steps = steps_json(&out);
+    let texts: Vec<&str> = steps["tests"][0]["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| step["text"].as_str().unwrap())
+        .collect();
+    assert!(texts.iter().any(|text| text.contains("orbit")), "{texts:?}");
+    assert!(
+        !texts.iter().any(|text| text.contains("Enter")),
+        "{texts:?}"
+    );
+
+    let bare = dir.path().join("bare/trace.zip");
+    edit_trace(&filter, &bare, |name, bytes| {
+        (name != "test.trace").then(|| caught(name, bytes))
+    });
+    let run = shipcased(&[
+        "guide",
+        "--no-model",
+        "--trace",
+        bare.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(run.code, 2, "{run:#?}");
+    assert!(run.stderr.contains("the test failed"), "{run:#?}");
 }
 
 /// A test with no user steps (an API-only test: `request.get(…)`) is left out, as the video

@@ -231,6 +231,11 @@ pub fn steps(run: &Run, base_url: Option<&str>) -> Vec<Step> {
 fn user_calls(run: &Run) -> Vec<(Vec<usize>, ActionKind)> {
     let mut user: Vec<(Vec<usize>, ActionKind)> = Vec::new();
     for (i, action) in run.actions.iter().enumerate() {
+        // A call that threw in a test that passed was caught by the test (a click tried with
+        // a short timeout): it did nothing the user would do.
+        if action.error.is_some() {
+            continue;
+        }
         let Some(kind) = ActionKind::of(action) else {
             continue;
         };

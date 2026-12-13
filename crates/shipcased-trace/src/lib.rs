@@ -188,8 +188,10 @@ pub struct Run {
     pub playwright_version: Option<String>,
     pub browser: Option<String>,
     pub base_url: Option<String>,
-    /// Why the test failed, when a call in it (an `expect` included) or the test itself
-    /// recorded an error: its steps don't show a working flow.
+    /// Why the test failed: the test's own error in the test runner's events (`test.trace`),
+    /// or, in a trace without them, a call's (an `expect` included). A call that threw inside
+    /// a test that passed (the test caught it) is not a failure. A failed test's steps don't
+    /// show a working flow.
     pub failure: Option<String>,
     /// True when the zip holds the test runner's events (`test.trace`), which carry the
     /// `test.step` titles.

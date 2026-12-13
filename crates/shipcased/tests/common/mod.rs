@@ -125,3 +125,27 @@ pub fn in_events(name: &str, bytes: Vec<u8>, from: &str, to: &str) -> Vec<u8> {
     assert!(text.contains(from), "{from} isn't in the events");
     text.replace(from, to).into_bytes()
 }
+
+/// Replaces `from` with `to` in the test runner's events (`test.trace`), and checks it was
+/// there.
+pub fn in_runner_events(name: &str, bytes: Vec<u8>, from: &str, to: &str) -> Vec<u8> {
+    if name != "test.trace" {
+        return bytes;
+    }
+    let text = String::from_utf8(bytes).expect("utf-8 events");
+    assert!(text.contains(from), "{from} isn't in the runner's events");
+    text.replace(from, to).into_bytes()
+}
+
+/// Adds the test's own error to the test runner's events (`test.trace`), as Playwright does
+/// for every way a test fails (`testInfo._failWithError`).
+pub fn with_test_error(name: &str, mut bytes: Vec<u8>, message: &str) -> Vec<u8> {
+    if name == "test.trace" {
+        let event = serde_json::json!({ "type": "error", "message": message });
+        if !bytes.ends_with(b"\n") {
+            bytes.push(b'\n');
+        }
+        bytes.extend_from_slice(format!("{event}\n").as_bytes());
+    }
+    bytes
+}

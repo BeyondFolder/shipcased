@@ -110,7 +110,9 @@ pub(crate) fn read(path: &Path) -> Result<Run, TraceError> {
         }
     }
     run.actions.sort_by(|a, b| a.start.total_cmp(&b.start));
-    if run.failure.is_none() {
+    // Without the test runner's events, the calls are all there is to go by: any error
+    // fails the test, even one the test may have caught.
+    if !run.has_runner_events {
         run.failure = run.actions.iter().find_map(|action| action.error.clone());
     }
 
@@ -130,11 +132,15 @@ pub(crate) fn read(path: &Path) -> Result<Run, TraceError> {
     Ok(run)
 }
 
-/// The first error the test runner recorded: a failed call or step, or the test's own error.
+/// The test's own first error, as the test runner recorded it. Every way a test fails (a
+/// call or `expect` that threw out of the test, a soft `expect`, a timeout, a hook) goes
+/// through `testInfo._failWithError`, which adds an `error` event to `test.trace`
+/// (playwright 1.57 to 1.66). An `after` with an `error` only says that call threw: a test
+/// that caught it (a `waitForResponse` with a short timeout in a `try`) still passed, so it
+/// is not the test's outcome.
 fn runner_failure(bytes: &[u8]) -> Option<String> {
     lines(bytes).find_map(|event| match event["type"].as_str() {
         Some("error") => error_message(&event),
-        Some("after") => error_message(&event["error"]),
         _ => None,
     })
 }
@@ -381,13 +387,20 @@ mod tests {
         );
     }
 
+    /// Only the test's own error fails it: a call that threw and was caught doesn't.
     #[test]
-    fn a_failed_call_or_test_error_in_the_runner_events_is_the_failure() {
+    fn the_test_error_in_the_runner_events_is_the_failure_not_a_caught_call() {
         let ok = b"{\"type\":\"after\",\"callId\":\"1\"}\n";
         assert_eq!(runner_failure(ok), None);
-        let failed =
+        let caught =
             b"{\"type\":\"after\",\"callId\":\"1\",\"error\":{\"message\":\"Timed out\\nmore\"}}\n";
-        assert_eq!(runner_failure(failed).as_deref(), Some("Timed out"));
+        assert_eq!(runner_failure(caught), None);
+        let failed = [
+            &caught[..],
+            b"{\"type\":\"error\",\"message\":\"Timed out\\nmore\"}\n",
+        ]
+        .concat();
+        assert_eq!(runner_failure(&failed).as_deref(), Some("Timed out"));
         let error = b"{\"type\":\"error\",\"message\":\"Test timeout of 30000ms exceeded.\"}\n";
         assert_eq!(
             runner_failure(error).as_deref(),
