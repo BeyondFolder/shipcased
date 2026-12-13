@@ -590,7 +590,9 @@ mod tests {
     fn good_answer(project: &Project) -> Value {
         answer(json!([
             {
-                "text": "Mark an invoice as paid from the list, in one click.",
+                // A second sentence explaining it is left out.
+                "text": "Mark an invoice as paid from the list, in one click. It saves a trip \
+                         to the invoice page.",
                 "commits": [short(&project.feature)],
                 "tests": [1],
             },
@@ -625,10 +627,9 @@ mod tests {
             format!(
                 "## Invoices you can close\n\n\
                  What changed since v0.1.0:\n\n\
-                 - Mark an invoice as paid from the list, in one click. Walkthrough in the guide: \
-                 “Create, send and close an invoice”. (commit {})\n\
-                 - The invoice list keeps working as before. No walkthrough in the guide yet. \
-                 (commit {})\n\n\
+                 - Mark an invoice as paid from the list, in one click. \
+                 [See how](guide.html#step-1) (commit {})\n\
+                 - The invoice list keeps working as before. (commit {})\n\n\
                  How to use it, step by step with screenshots: [the usage guide](guide.html).\n",
                 short(&project.feature),
                 short(&project.tidy),
@@ -844,9 +845,15 @@ mod tests {
             item("The first list.", &[short(&project.release)], &[2]),
             item("Closes GH-7 and #12.", &[short(&project.feature)], &[]),
             item(
-                "Unpaid invoices at a glance.",
+                "Unpaid invoices at a glance. The list puts them first, so nothing is missed.",
                 &[short(&project.tidy), short(&project.feature)],
                 &[2]
+            ),
+            item(
+                "You can now mark any invoice as paid straight from the list of invoices without \
+                 opening it first, which saves a lot of clicks every single day.",
+                &[short(&project.feature)],
+                &[1]
             ),
         ])));
         let out = tempfile::tempdir().unwrap();
@@ -870,6 +877,7 @@ mod tests {
                     short(&project.release)
                 ),
                 "release-note item 7 was left out: its text has a GitHub reference",
+                "release-note item 9 was left out: its first sentence has 27 words, more than 20",
             ])
         );
         let changes = json_file(&out.path().join("changes.json"));
@@ -898,10 +906,8 @@ mod tests {
         );
         // Each item names its commits, short, in the order cited.
         assert!(read(&out.path().join("release-note.md")).contains(&format!(
-            "- Mark an invoice as paid. Walkthrough in the guide: “Create, send and close an \
-                 invoice”. (commit {})\n\
-                 - Unpaid invoices at a glance. Walkthrough in the guide: “Find unpaid invoices”. \
-                 (commits {}, {})\n",
+            "- Mark an invoice as paid. [See how](guide.html#step-1) (commit {})\n\
+                 - Unpaid invoices at a glance. [See how](guide.html#step-9) (commits {}, {})\n",
             short(&project.feature),
             short(&project.tidy),
             short(&project.feature),
@@ -1085,10 +1091,10 @@ mod tests {
         assert_eq!(changes["range"], Value::Null);
         assert_eq!(changes["items"][0]["commits"], json!([]));
         // With no commits read, the item names none.
-        assert!(read(&out.path().join("release-note.md")).contains(
-            "- Mark an invoice as paid. Walkthrough in the guide: “Create, send and close an \
-             invoice”.\n"
-        ));
+        assert!(
+            read(&out.path().join("release-note.md"))
+                .contains("- Mark an invoice as paid. [See how](guide.html#step-1)\n")
+        );
     }
 
     #[test]

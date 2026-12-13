@@ -14,8 +14,9 @@ use crate::guide::Guide;
 /// Characters of the pull request's description kept in a release note without a model.
 const MAX_SUMMARY: usize = 600;
 
-/// The release note a model wrote: its title, then one line per change, each naming the
-/// guide's tests that show it, or saying no test does, and the commits it comes from.
+/// The release note a model wrote: its title, then one line per change: one short sentence,
+/// a "See how" link to where the guide shows it (the first step of the first test it links),
+/// and the commits it comes from.
 pub fn written(
     title: &str,
     items: &[Item],
@@ -38,22 +39,14 @@ pub fn written(
         out.push_str("- Nothing that changes what users see or do.\n");
     }
     for item in items {
-        let headings: Vec<String> = item
+        let see = item
             .tests
-            .iter()
-            .map(|&n| format!("“{}”", escape_markdown(&guide.tests[n - 1].heading)))
-            .collect();
-        let walkthrough = match headings.as_slice() {
-            [] => "No walkthrough in the guide yet.".to_owned(),
-            [one] => format!("Walkthrough in the guide: {one}."),
-            more => format!("Walkthroughs in the guide: {}.", more.join(", ")),
-        };
-        let _ = writeln!(
-            out,
-            "- {} {walkthrough}{}",
-            item.text,
-            commits(&item.commits)
-        );
+            .first()
+            .and_then(|&n| guide.tests[n - 1].steps.first())
+            .map_or(String::new(), |step| {
+                format!(" [See how]({})", step_link(link, step.number))
+            });
+        let _ = writeln!(out, "- {}{see}{}", item.text, commits(&item.commits));
     }
     let _ = writeln!(out, "\n{}", pointer(link));
     out
@@ -89,6 +82,22 @@ fn commits(shas: &[String]) -> String {
         [] => String::new(),
         [one] => format!(" (commit {one})"),
         more => format!(" (commits {})", more.join(", ")),
+    }
+}
+
+/// The guide's step `number`: `guide.html#step-3`. A link that isn't to an HTML page (the
+/// action's run page, which lists the guide's artifacts) has no such anchor, so it is kept
+/// as given.
+fn step_link(link: &str, number: usize) -> String {
+    let page = link
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(link)
+        .to_ascii_lowercase();
+    if !link.contains('#') && (page.ends_with(".html") || page.ends_with(".htm")) {
+        format!("{link}#step-{number}")
+    } else {
+        link.to_owned()
     }
 }
 
@@ -179,6 +188,18 @@ mod tests {
             }
         }
         assert!(note("Customers can mark an invoice as paid.").contains("Customers can mark"));
+    }
+
+    #[test]
+    fn an_item_links_the_step_of_an_html_guide_or_the_page_as_given() {
+        assert_eq!(step_link("guide.html", 3), "guide.html#step-3");
+        assert_eq!(
+            step_link("https://x.test/g.HTML?v=1", 1),
+            "https://x.test/g.HTML?v=1#step-1"
+        );
+        assert_eq!(step_link("guide.html#top", 3), "guide.html#top");
+        let run = "https://github.com/o/r/actions/runs/1";
+        assert_eq!(step_link(run, 3), run);
     }
 
     #[test]

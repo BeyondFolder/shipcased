@@ -60,9 +60,11 @@ anything the steps don't show, and don't describe how it was built.
 release, or the pull request's), for the people who use the app, not developers. title: a \
 few words. items: one per change a user can see or use, grouping the commits that make it; \
 leave out what users can't see (refactoring, tests, CI, developer docs, dependency updates) \
-unless it changes what they get. Each item's text: one or two short sentences in plain \
-words, what they can do now and why it helps. No headings, links, code, file names, commit \
-hashes or internal details. Don't claim numbers, speed-ups or results nobody measured. \
+unless it changes what they get. Each item's text: one short sentence in plain words, \
+benefit first: what they can do now (\"Create an invoice from the invoices page, and email \
+it to the customer.\"). At most 15 words, never more than 20; no second sentence, and no \
+\"You can now\". The guide's link and the commits are added after it. No headings, links, \
+code, file names, commit hashes or internal details. Don't claim numbers, speed-ups or results nobody measured. \
 commits: the hashes, as listed, of the commits the item is based on: at least one when \
 commits are listed, none when none are. tests: the numbers of the recorded tests that show \
 the change in use, or none. A test of something these changes didn't touch is linked to no \

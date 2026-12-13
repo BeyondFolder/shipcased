@@ -469,10 +469,30 @@ pub struct Item {
     pub tests: Vec<usize>,
 }
 
-/// The items that keep to the inputs, and a warning for each one dropped. With commits in
-/// the range, an item must cite at least one, and each one it cites must be in the range;
-/// without, it must cite none. Each test it links must be in the guide, and its text must
-/// be plain prose ([`crate::write::markup`]).
+/// The most words a release-note item's sentence may have: it is read at a glance.
+pub const MAX_ITEM_WORDS: usize = 20;
+
+/// The text up to the end of its first sentence: a `.`, `!` or `?` followed by a space and
+/// more text. The whole text when it is one sentence.
+fn first_sentence(text: &str) -> &str {
+    text.char_indices()
+        .find(|&(i, c)| {
+            matches!(c, '.' | '!' | '?')
+                && text[i + 1..].starts_with(' ')
+                && text[i + 1..]
+                    .trim_start()
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_uppercase)
+        })
+        .map_or(text, |(i, c)| &text[..i + c.len_utf8()])
+}
+
+/// The items that keep to the inputs, and a warning for each one dropped. An item's text is
+/// its first sentence, of at most [`MAX_ITEM_WORDS`] words. With commits in the range, an
+/// item must cite at least one, and each one it cites must be in the range; without, it must
+/// cite none. Each test it links must be in the guide, and its text must be plain prose
+/// ([`crate::write::markup`]).
 pub fn ground(
     proposed: &[Proposed],
     range: Option<&Range>,
@@ -487,6 +507,14 @@ pub fn ground(
             let text = item.text.split_whitespace().collect::<Vec<_>>().join(" ");
             if text.is_empty() {
                 return Err("it has no text".to_owned());
+            }
+            // One short sentence: a second one, explaining, is left out.
+            let text = first_sentence(&text).to_owned();
+            let words = text.split_whitespace().count();
+            if words > MAX_ITEM_WORDS {
+                return Err(format!(
+                    "its first sentence has {words} words, more than {MAX_ITEM_WORDS}"
+                ));
             }
             if let Some(what) = crate::write::markup(&text) {
                 return Err(format!("its text has {what}"));
@@ -647,6 +675,20 @@ impl<'a> Changes<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_item_keeps_its_first_sentence() {
+        assert_eq!(
+            first_sentence("Create an invoice. You can also email it."),
+            "Create an invoice."
+        );
+        assert_eq!(
+            first_sentence("Pay in 2.5 seconds, e.g. by card."),
+            "Pay in 2.5 seconds, e.g. by card."
+        );
+        assert_eq!(first_sentence("Is it paid? Now you know!"), "Is it paid?");
+        assert_eq!(first_sentence("One sentence"), "One sentence");
+    }
 
     #[test]
     fn noise_and_secrets_are_never_sent() {

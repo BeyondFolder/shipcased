@@ -55,7 +55,7 @@ cargo run -- guide --trace examples/demo-app/test-results --out out   # --no-mod
 - `guide.html`: the whole guide as one page, with every screenshot embedded. Send it as a file.
 - `guide.md`: the same guide in Markdown, with its images in `steps/`.
 - `steps/01.jpg`, `02.jpg`, …: one screenshot per step, with the target highlighted (a box around it, or an arrow pointing at the spot when the trace recorded only where the click landed), and `NN-result.jpg` for how a test left the page.
-- `release-note.md`: what shipped since the last release (or in the pull request), for users: one line per change, each naming the part of the guide that shows it (or saying there is no walkthrough yet) and the commits it comes from.
+- `release-note.md`: what shipped since the last release (or in the pull request), for users: one short line per change, with a link to the part of the guide that shows it and the commits it comes from.
 - `changes.json`: the same as data: the range, its commits and changed files, and each release-note item with the commits it is based on and the guide's tests that show it (schema in `docs/architecture.md`). Not written with `--no-model`.
 - `steps.json`: the steps as data (schema in `docs/architecture.md`).
 
@@ -89,7 +89,7 @@ With the model, the guide gets a real title, an intro saying what the feature is
 - `--since <ref>` (`--base` is the same flag) up to `--head` (default `HEAD`): what HEAD adds since it split off from that ref.
 - Without `--since`: in a pull request (GitHub Actions), its base and head; otherwise the newest tag reachable from HEAD, the way `git describe --tags --abbrev=0` finds it, as the last release. When HEAD itself carries that tag (a release build), the tag before it. With no tag and no pull request, shipcased says so and the release note comes from the tests and the pull request text alone. Check out with `fetch-depth: 0` so the history and tags are there.
 
-The release note lists one item per change users can see, grouped from the commits, in plain words, with the guide's test that shows it, or "No walkthrough in the guide yet.", and its commits: "(commit 1a2b3c4)". A test whose feature didn't change stays in the guide but isn't announced.
+The release note lists one item per change users can see, grouped from the commits: one short sentence in plain words, benefit first (at most 20 words; a second sentence is dropped), a "See how" link to the guide's step where a test shows it, and its commits: "- Create an invoice from the invoices page, and email it to the customer. [See how](guide.html#step-1) (commits 099644f, 66fa380)". A test whose feature didn't change stays in the guide but isn't announced.
 
 **What is sent to the model** (one request per run, to the provider of `--model`):
 
