@@ -85,6 +85,12 @@ pub struct GuideArgs {
     #[arg(long)]
     pub no_model: bool,
 
+    /// End each item of the release note with the commits it comes from: "(commit
+    /// 1a2b3c4)". Off by default, so the note can go to customers as written; changes.json
+    /// records the commits either way.
+    #[arg(long)]
+    pub commits: bool,
+
     /// The app's address for readers, e.g. `https://app.example.com`: it replaces the
     /// origin of the addresses the test opened in the guide's text. Without it, a local
     /// address (localhost, 127.0.0.1) is left out: "Open the app.", "Open the **/invoices**

@@ -7,7 +7,8 @@
 set -euo pipefail
 
 run_url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}"
-args=(guide --trace "$INPUT_TRACE" --out "$INPUT_OUT" --guide-link "$run_url")
+# The note goes to reviewers in the pull request comment, so its items name their commits.
+args=(guide --trace "$INPUT_TRACE" --out "$INPUT_OUT" --guide-link "$run_url" --commits)
 if [[ -n "${INPUT_BASE_URL:-}" ]]; then
   args+=(--base-url "$INPUT_BASE_URL")
 fi

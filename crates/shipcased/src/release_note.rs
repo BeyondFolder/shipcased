@@ -16,13 +16,14 @@ const MAX_SUMMARY: usize = 600;
 
 /// The release note a model wrote: its title, then one line per change: one short sentence,
 /// a "See how" link to where the guide shows it (the first step of the first test it links),
-/// and the commits it comes from.
+/// and, with `with_commits` (`--commits`), the commits it comes from.
 pub fn written(
     title: &str,
     items: &[Item],
     guide: &Guide,
     range: Option<&Range>,
     link: &str,
+    with_commits: bool,
 ) -> String {
     let mut out = format!("## {title}\n\n");
     match range.filter(|range| range.from != Since::PullRequest) {
@@ -46,7 +47,12 @@ pub fn written(
             .map_or(String::new(), |step| {
                 format!(" [See how]({})", step_link(link, step.number))
             });
-        let _ = writeln!(out, "- {}{see}{}", item.text, commits(&item.commits));
+        let cited = if with_commits {
+            commits(&item.commits)
+        } else {
+            String::new()
+        };
+        let _ = writeln!(out, "- {}{see}{cited}", item.text);
     }
     let _ = writeln!(out, "\n{}", pointer(link));
     out

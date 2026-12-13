@@ -148,6 +148,7 @@ pub fn run_with(
                     &guide,
                     context.range.as_ref(),
                     &args.guide_link,
+                    args.commits,
                 ));
                 items = kept;
             }
@@ -624,16 +625,12 @@ mod tests {
         insta::assert_snapshot!("canned_guide_md", read(&out.path().join("guide.md")));
         assert_eq!(
             read(&out.path().join("release-note.md")),
-            format!(
-                "## Invoices you can close\n\n\
-                 What changed since v0.1.0:\n\n\
-                 - Mark an invoice as paid from the list, in one click. \
-                 [See how](guide.html#step-1) (commit {})\n\
-                 - The invoice list keeps working as before. (commit {})\n\n\
-                 How to use it, step by step with screenshots: [the usage guide](guide.html).\n",
-                short(&project.feature),
-                short(&project.tidy),
-            )
+            "## Invoices you can close\n\n\
+             What changed since v0.1.0:\n\n\
+             - Mark an invoice as paid from the list, in one click. \
+             [See how](guide.html#step-1)\n\
+             - The invoice list keeps working as before.\n\n\
+             How to use it, step by step with screenshots: [the usage guide](guide.html).\n"
         );
         let steps = json_file(&out.path().join("steps.json"));
         assert_eq!(steps["model"], "anthropic/canned");
@@ -858,7 +855,7 @@ mod tests {
         ])));
         let out = tempfile::tempdir().unwrap();
         run_with(
-            &args(out.path(), &[]),
+            &args(out.path(), &["--commits"]),
             &project.place(),
             Some(&canned),
             Vec::new(),
@@ -904,7 +901,7 @@ mod tests {
                 },
             ])
         );
-        // Each item names its commits, short, in the order cited.
+        // With --commits, each item names its commits, short, in the order cited.
         assert!(read(&out.path().join("release-note.md")).contains(&format!(
             "- Mark an invoice as paid. [See how](guide.html#step-1) (commit {})\n\
                  - Unpaid invoices at a glance. [See how](guide.html#step-9) (commits {}, {})\n",
