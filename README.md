@@ -31,7 +31,7 @@ curl -fsSLO https://shipcased.tech/sample/trace.zip
 shipcased guide --trace trace.zip --out out --no-model
 ```
 
-To build it from source instead, you need Rust 1.97.1 or newer. The repository is private until launch, so this line and the Action's `uses: BeyondFolder/shipcased@main` work only for people with access until then:
+To build it from source instead, you need Rust 1.97.1 or newer:
 
 ```sh
 cargo install --git https://github.com/BeyondFolder/shipcased shipcased
@@ -55,7 +55,7 @@ cargo run -- guide --trace examples/demo-app/test-results --out out   # --no-mod
 - `guide.html`: the whole guide as one page, with every screenshot embedded. Send it as a file.
 - `guide.md`: the same guide in Markdown, with its images in `steps/`.
 - `steps/01.jpg`, `02.jpg`, …: one screenshot per step, with the target highlighted (a box around it, or an arrow pointing at the spot when the trace recorded only where the click landed), and `NN-result.jpg` for how a test left the page.
-- `release-note.md`: what shipped since the last release (or in the pull request), for users: one short line per change, with a link to the part of the guide that shows it and the commits it comes from.
+- `release-note.md`: what shipped since the last release (or in the pull request), for users: one short line per change, with a link to the part of the guide that shows it (and, with `--commits`, the commits it comes from).
 - `changes.json`: the same as data: the range, its commits and changed files, and each release-note item with the commits it is based on and the guide's tests that show it (schema in `docs/architecture.md`). Not written with `--no-model`.
 - `steps.json`: the steps as data (schema in `docs/architecture.md`).
 
@@ -89,7 +89,7 @@ With the model, the guide gets a real title, an intro saying what the feature is
 - `--since <ref>` (`--base` is the same flag) up to `--head` (default `HEAD`): what HEAD adds since it split off from that ref.
 - Without `--since`: in a pull request (GitHub Actions), its base and head; otherwise the newest tag reachable from HEAD, the way `git describe --tags --abbrev=0` finds it, as the last release. When HEAD itself carries that tag (a release build), the tag before it. With no tag and no pull request, shipcased says so and the release note comes from the tests and the pull request text alone. Check out with `fetch-depth: 0` so the history and tags are there.
 
-The release note lists one item per change users can see, grouped from the commits: one short sentence in plain words, benefit first (at most 20 words; a second sentence is dropped), a "See how" link to the guide's step where a test shows it, and its commits: "- Create an invoice from the invoices page, and email it to the customer. [See how](guide.html#step-1) (commits 099644f, 66fa380)". A test whose feature didn't change stays in the guide but isn't announced.
+The release note lists one item per change users can see, grouped from the commits: one short sentence in plain words, benefit first (at most 20 words; a second sentence is dropped), and a "See how" link to the guide's step where a test shows it: "- Create an invoice from the invoices page, and email it to the customer. [See how](guide.html#step-1)". `--commits` ends each item with the commits it comes from, " (commits 099644f, 66fa380)", for readers who want to check it (the GitHub Action passes it, since its comment is for reviewers); without it the note has no commit hashes, so it can go to customers as written. `changes.json` records each item's commits either way. A test whose feature didn't change stays in the guide but isn't announced.
 
 **What is sent to the model** (one request per run, to the provider of `--model`):
 
@@ -162,7 +162,7 @@ jobs:
 
 The key is required: without it the step fails and says so, unless you set `no-model: true` for plain text. A pull request from a fork (or Dependabot's) gets no secrets, so there the action writes the plain text and adds a notice instead of failing. `fetch-depth: 0` gives it the history and tags it reads the code changes from.
 
-The action writes the guide and uploads the folder as the `shipcased-guide` artifact, plus `guide.html` on its own as a second artifact, `shipcased-guide.html`, that opens in a browser. It adds the release note to the job summary and posts it as one comment on the pull request, edited on later pushes instead of posted again (only a comment written by `github-actions[bot]`, or by the user of a personal `github-token`, is edited; with a GitHub App's token a new one is posted each run). The comment links to both artifacts (and to the video, when it made one) and says when the text was written without a model, and whether that was for want of a key or because the model couldn't be used; an @name in it doesn't notify anyone. When the action runs more than once in a workflow run (a matrix of browsers or shards), give each job its own `artifact-name`: it names both artifacts and keeps each job's comment apart. A full example that runs the demo app's tests: [`examples/workflow.yml`](examples/workflow.yml).
+The action writes the guide and uploads the folder as the `shipcased-guide` artifact, plus `guide.html` on its own as a second artifact, `shipcased-guide.html`, that opens in a browser. It adds the release note to the job summary and posts it as one comment on the pull request, with each item's commits (it runs `guide --commits`, as the comment is for reviewers), edited on later pushes instead of posted again (only a comment written by `github-actions[bot]`, or by the user of a personal `github-token`, is edited; with a GitHub App's token a new one is posted each run). The comment links to both artifacts (and to the video, when it made one) and says when the text was written without a model, and whether that was for want of a key or because the model couldn't be used; an @name in it doesn't notify anyone. When the action runs more than once in a workflow run (a matrix of browsers or shards), give each job its own `artifact-name`: it names both artifacts and keeps each job's comment apart. A full example that runs the demo app's tests: [`examples/workflow.yml`](examples/workflow.yml).
 
 Inputs: `trace` (default `test-results`), `out` (default `shipcased-guide`), `anthropic-api-key`, `no-model` (default `false`), `model`, `base-url`, `comment` (default `true`), `artifact-name`, `path` (a shipcased binary to run instead of building one) and `github-token`; for the video, `video`, `elevenlabs-api-key`, `voice`, `pace` and `max-narration-chars`. Output: `guide-url`, the address of `guide.html`.
 
@@ -186,8 +186,8 @@ Used at a version tag (`BeyondFolder/shipcased@v0.1.0`), the action downloads th
 - The release note is as good as the commit messages and the patches that fit the budget: in a big release, the patches of many files are left out (the warning lists them).
 - Only Playwright traces, verified on Playwright 1.66 with Chromium, and tried on traces of three open-source apps recorded with 1.61, 1.64 and 1.65. The repository's fixtures are 1.66 only; older formats are covered by tests on made-up events.
 - The checks on the model's text are structural: they catch added, dropped or reordered steps, names that aren't in the recording and release-note items that cite no real commit, not every wrong word. An item can cite a real commit and still describe it wrongly.
-- The GitHub Action has not been run on GitHub's runners yet (CI runs it on the test fixtures once the workflow runs there).
-- The release workflow hasn't run on GitHub yet. The install script was tried on Linux x86_64 with a local build; the macOS, arm64 and Windows builds haven't been tried on those systems.
+- The GitHub Action has been run on GitHub's runners only in this repository's CI, on its test fixtures.
+- The install script was tried on Linux x86_64 with a local build; the macOS, arm64 and Windows builds haven't been tried on those systems.
 
 ## Building
 
