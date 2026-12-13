@@ -96,7 +96,7 @@ impl<'a> Snapshots<'a> {
                     .entry(frame)
                     .or_insert_with(|| Trees::new(&self.frames[frame], &parsed[frame.as_str()]));
                 trees.visits.set(0);
-                if let Some(element) = trees.target(*at) {
+                if let Some(element) = trees.target(*at, call) {
                     found.insert(call, element);
                     break;
                 }
@@ -165,10 +165,23 @@ impl<'a> Trees<'a> {
         None
     }
 
-    /// The marked element of snapshot `at`.
-    fn target(&self, at: usize) -> Option<Element> {
+    /// The element of snapshot `at` marked for `call`. The marker's value is the call's id: a
+    /// subtree taken by reference from an earlier snapshot can still carry the marker of the
+    /// call that snapshot was for, and that element isn't this call's. A marker with no value
+    /// counts when none names the call.
+    fn target(&self, at: usize, call: &str) -> Option<Element> {
         let root = (self.tree(at), at);
-        let (node, label) = self.find(root, &|attrs| attrs.contains_key(TARGET))?;
+        let marked = |value: &'static dyn Fn(&str, &str) -> bool| {
+            self.find(root, &|attrs| {
+                attrs
+                    .get(TARGET)
+                    .is_some_and(|v| value(v.as_str().unwrap_or_default(), call))
+            })
+        };
+        let (node, label) = marked(&|v, call| v == call).or_else(|| {
+            self.visits.set(0);
+            marked(&|v, _| v.is_empty())
+        })?;
         let attrs = attributes(node.0)?;
         let text_of = |node: Node<'a>| clean(&self.text(node), MAX_TEXT);
         let attr = |name: &str| {
@@ -395,6 +408,27 @@ mod tests {
         ];
         let element = target(&trees, "call@2").unwrap();
         assert_eq!(element.text.as_deref(), Some("Create"));
+    }
+
+    /// A snapshot that reuses an earlier subtree by reference brings that call's marker along.
+    #[test]
+    fn a_marker_left_by_an_earlier_call_is_not_this_calls_target() {
+        // Post-order nodes of the first tree: 0 "Your name", 1 INPUT, 2 BODY.
+        let trees = [
+            (
+                "call@1",
+                json!(["BODY", {}, ["INPUT", {"aria-label": "Your name", "__playwright_target__": "call@1"}]]),
+            ),
+            (
+                "call@2",
+                json!(["BODY", {}, [[1, 1]],
+                    ["INPUT", {"aria-label": "Email", "__playwright_target__": "call@2"}]]),
+            ),
+            ("call@3", json!(["BODY", {}, [[2, 1]]])),
+        ];
+        let element = target(&trees, "call@2").unwrap();
+        assert_eq!(element.label.as_deref(), Some("Email"));
+        assert_eq!(target(&trees, "call@3"), None);
     }
 
     #[test]
