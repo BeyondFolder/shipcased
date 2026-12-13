@@ -1304,10 +1304,7 @@ fn expectation(action: &Action, seen: &HashSet<&str>) -> Option<String> {
         }
         "to.have.value" => format!("{target}{filter} does{not} hold “{}”.", expected?),
         "to.be.checked" => format!("{target}{filter} is{not} ticked."),
-        "to.be.enabled" => format!(
-            "{target}{filter} can{} be used.",
-            if negated { "not" } else { "" }
-        ),
+        "to.be.enabled" => format!("{target}{filter} is{not} available."),
         "to.be.disabled" => format!("{target}{filter} is{not} greyed out."),
         _ => return None,
     };
