@@ -731,7 +731,15 @@ fn plan(
         let mut last: Option<usize> = None;
         for (i, step) in test.steps.iter().enumerate() {
             let navigation = matches!(step.action, ActionKind::Navigate | ActionKind::GoBack);
-            let after = picture(step.frame_after, pictures);
+            let mut after = picture(step.frame_after, pictures);
+            // A page opened that was still blank when the next step began: the first frame
+            // after that shows it, as the guide does, rather than an empty page.
+            if navigation && after.is_none() {
+                after = step
+                    .frames
+                    .iter()
+                    .find_map(|&frame| picture(Some(frame), pictures));
+            }
             let before = if navigation {
                 None
             } else {

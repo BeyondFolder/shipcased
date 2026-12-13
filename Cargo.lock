@@ -2497,6 +2497,7 @@ name = "shipcased-trace"
 version = "0.1.0"
 dependencies = [
  "assertrust-ir",
+ "image",
  "serde",
  "serde_json",
  "sha1_smol",

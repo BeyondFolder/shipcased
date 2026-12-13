@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::locator::{Naming, Use};
+use crate::looks::{Looks, SWAP};
 use crate::{Action, Point, Rect, Run, Target, url};
 
 /// What the user does in a step.
@@ -177,22 +178,67 @@ impl Default for Step {
 }
 
 /// The user's steps in a run, in order. `base_url` replaces the origin of the addresses
-/// opened in the sentences.
+/// opened in the sentences. Frames are picked by their position alone; [`crate::passing_runs`]
+/// also looks at them, to pass over frames of a page still changing.
 pub fn steps(run: &Run, base_url: Option<&str>) -> Vec<Step> {
+    steps_seen(run, base_url, &mut Looks::none(run))
+}
+
+/// [`steps`], with the frames judged by `looks`.
+pub(crate) fn steps_seen(run: &Run, base_url: Option<&str>, looks: &mut Looks) -> Vec<Step> {
     let origin = run.actions.first().map_or(0.0, |action| action.start);
     let user = user_calls(run);
+
+    // Each click's picture from just after it, when the screencast lagged behind the test.
+    let caught: Vec<Option<usize>> = user
+        .iter()
+        .map(|(calls, kind)| {
+            let action = &run.actions[*calls.last().unwrap_or(&0)];
+            let next = user
+                .iter()
+                .map(|(calls, _)| &run.actions[calls[0]])
+                .find(|next| next.context == action.context && next.input_pos > action.input_pos);
+            kind.shown_before()
+                .then(|| caught_up(run, action, next, looks))
+                .flatten()
+        })
+        .collect();
 
     let mut steps: Vec<Step> = Vec::with_capacity(user.len());
     for (n, (calls, kind)) in user.iter().enumerate() {
         let action = &run.actions[*calls.last().unwrap_or(&0)];
-        let next = user[n + 1..]
-            .iter()
-            .map(|(calls, _)| &run.actions[calls[0]])
-            .find(|next| next.context == action.context);
+        let next_index =
+            (n + 1..user.len()).find(|&m| run.actions[user[m].0[0]].context == action.context);
+        let next = next_index.map(|m| &run.actions[user[m].0[0]]);
+        // For typing, the next step that changes more than a field's text: a page still
+        // changing after it may be followed up to that step (see `around`).
+        let limit = if kind.typing() {
+            user[n + 1..]
+                .iter()
+                .find(|(calls, kind)| {
+                    !kind.typing() && run.actions[calls[0]].context == action.context
+                })
+                .map(|(calls, _)| &run.actions[calls[0]])
+        } else {
+            next
+        };
+        let next = Next {
+            next,
+            limit,
+            caught_up: next_index.and_then(|m| caught[m]),
+        };
         let previous = n.checked_sub(1).map(|p| &user[p]);
         let mut step = match kind {
-            ActionKind::Script => script_step(run, calls, origin, next),
-            _ => step(run, action, *kind, origin, next, base_url),
+            ActionKind::Script => script_step(run, calls, origin, next, looks),
+            _ => {
+                let mut step = step(run, action, *kind, origin, next, base_url, looks);
+                if let Some(frame) = caught[n] {
+                    step.frame_before = Some(frame);
+                    step.frames =
+                        pick_frames(run, action, true, step.frame_before, step.frame_after);
+                }
+                step
+            }
         };
         if let Some((previous, ActionKind::Click)) = previous {
             take_click_point(&mut step, &run.actions[previous[0]]);
@@ -272,14 +318,25 @@ fn user_calls(run: &Run) -> Vec<(Vec<usize>, ActionKind)> {
     kept
 }
 
-/// `next` is the user's next step in the same context, if any.
+/// The user's next step in the same context, and the next one there that isn't typing, if
+/// any.
+#[derive(Clone, Copy)]
+struct Next<'a> {
+    next: Option<&'a Action>,
+    limit: Option<&'a Action>,
+    /// The next step's picture from just after it, when the screencast lagged (see
+    /// [`caught_up`]): the page as the test saw it when this step was done.
+    caught_up: Option<usize>,
+}
+
 fn step(
     run: &Run,
     action: &Action,
     kind: ActionKind,
     origin: f64,
-    next: Option<&Action>,
+    next: Next,
     base_url: Option<&str>,
+    looks: &mut Looks,
 ) -> Step {
     let selector = action.params["selector"].as_str().map(str::to_owned);
     let secret = kind.typing() && looks_secret(action);
@@ -313,7 +370,15 @@ fn step(
         ),
     };
 
-    let (frame_before, frame_after) = around(run, action, next);
+    let (mut frame_before, frame_after, followed) = around(run, action, next, looks);
+    // Typed while the page was still appearing (a dialog fading in): the page from before
+    // doesn't show the field, so the step shows the settled page alone.
+    if kind.typing()
+        && frame_after.is_some()
+        && (followed || frame_before.is_some_and(|before| looks.arriving(before)))
+    {
+        frame_before = frame_after;
+    }
     let frames = pick_frames(run, action, kind.shown_before(), frame_before, frame_after);
     let highlight = match (kind, action.point, action.bbox) {
         (ActionKind::Navigate | ActionKind::GoBack, _, _) => Highlight::None,
@@ -350,7 +415,7 @@ fn step(
 }
 
 /// A script's step: the elements it used, said as such, shown by the page it left.
-fn script_step(run: &Run, calls: &[usize], origin: f64, next: Option<&Action>) -> Step {
+fn script_step(run: &Run, calls: &[usize], origin: f64, next: Next, looks: &mut Looks) -> Step {
     let first = &run.actions[calls[0]];
     let last = &run.actions[*calls.last().unwrap_or(&calls[0])];
     let mut names: Vec<String> = Vec::new();
@@ -379,7 +444,7 @@ fn script_step(run: &Run, calls: &[usize], origin: f64, next: Option<&Action>) -
             join_and(names)
         ),
     };
-    let (frame_before, frame_after) = around(run, last, next);
+    let (frame_before, frame_after, _) = around(run, last, next, looks);
     let frames = pick_frames(run, last, false, frame_before, frame_after);
     Step {
         action: ActionKind::Script,
@@ -733,9 +798,25 @@ pub fn key_label(key: &str) -> String {
     }
 }
 
-/// The frames around a step's input: the last one recorded before it, and the last one
-/// recorded after it and before the user's next step (any kind, same context) starts.
-fn around(run: &Run, action: &Action, next: Option<&Action>) -> (Option<usize>, Option<usize>) {
+/// The frames around a step's input (`docs/architecture.md`, "Which frame shows a step"):
+/// the last one recorded before it, and the one that shows the page as the step left it.
+/// That is the last settled frame that isn't blank among those recorded after the input and
+/// before the user's next step (any kind, same context) acts: until its input, as a click
+/// waits there for its element while the page goes on loading. When the page is still
+/// changing in the last of them (a dialog fading in as the test types into it), the change
+/// is followed to where it settles: for typing, through later typing up to the next step that
+/// isn't typing, else up to the next step; never past a page that scrolls (the box would no
+/// longer fit) or a new page, nor for more than [`FOLLOW_MS`]. A click the screencast lagged
+/// behind ([`caught_up`]) gives the step before it its frame instead. Also returns whether
+/// the change was followed past the next step.
+fn around(
+    run: &Run,
+    action: &Action,
+    next: Next,
+    looks: &mut Looks,
+) -> (Option<usize>, Option<usize>, bool) {
+    /// How long a change is followed: CSS transitions take 150 to 500 ms.
+    const FOLLOW_MS: f64 = 1000.0;
     let in_context = |frame: &crate::Frame| frame.context == action.context;
     let before = run
         .frames
@@ -744,18 +825,117 @@ fn around(run: &Run, action: &Action, next: Option<&Action>) -> (Option<usize>, 
         .filter(|(_, frame)| in_context(frame) && frame.pos < action.input_pos)
         .map(|(i, _)| i)
         .next_back();
-    let after = run
+    let next_input = next.next.map(|step| step.input_pos);
+    let limit_input = next.limit.map(|step| step.input_pos);
+    let window: Vec<usize> = run
         .frames
         .iter()
         .enumerate()
         .filter(|(_, frame)| {
             in_context(frame)
                 && frame.pos > action.input_pos
-                && next.is_none_or(|next| frame.timestamp < next.start)
+                && next_input.is_none_or(|end| frame.pos < end)
         })
         .map(|(i, _)| i)
-        .next_back();
-    (before, after)
+        .collect();
+    if next.caught_up.is_some() {
+        return (before, next.caught_up, false);
+    }
+    let Some(&last) = window.last() else {
+        return (before, None, false);
+    };
+    let mut chosen = window
+        .iter()
+        .rev()
+        .find(|&&i| !looks.blank(i))
+        .copied()
+        .unwrap_or(last);
+    if looks.still(chosen) {
+        return (before, Some(chosen), false);
+    }
+    let later: Vec<usize> = run
+        .frames
+        .iter()
+        .enumerate()
+        .skip(last + 1)
+        .filter(|(_, frame)| {
+            in_context(frame)
+                && limit_input.is_none_or(|end| frame.pos < end)
+                && frame.timestamp <= run.frames[last].timestamp + FOLLOW_MS
+        })
+        .map(|(i, _)| i)
+        .collect();
+    let mut previous = last;
+    for i in later {
+        if looks.diff(previous, i) >= SWAP || looks.scrolled(previous, i) {
+            break;
+        }
+        previous = i;
+        if looks.blank(i) {
+            continue;
+        }
+        chosen = i;
+        if looks.settled(i) {
+            break;
+        }
+    }
+    (before, Some(chosen), chosen > last)
+}
+
+/// A click's picture when the screencast lagged behind the test: the first frame after the
+/// click, when the last one before it is stale and the click's own effect came later.
+/// Stale: a check or wait passed after that frame and before the click, so the test saw more
+/// than it shows, and the first frame after the click differs from it and came within
+/// [`CATCH_UP_MS`] of the click's end (Cal.com's list painted only after the test, having
+/// seen it, clicked "New"). The effect later: the page changes again within [`EFFECT_MS`] of
+/// that frame (the dialog "New" opens fades in after it). A page that was only idle
+/// sends no frame until the click changes it, and then usually nothing more.
+fn caught_up(run: &Run, click: &Action, next: Option<&Action>, looks: &mut Looks) -> Option<usize> {
+    const CATCH_UP_MS: f64 = 50.0;
+    const EFFECT_MS: f64 = 1000.0;
+    let in_context = |frame: &crate::Frame| frame.context == click.context;
+    let before = run
+        .frames
+        .iter()
+        .enumerate()
+        .rfind(|(_, frame)| in_context(frame) && frame.pos < click.input_pos)?
+        .0;
+    let seen = run.frames[before].timestamp;
+    let checked = run.actions.iter().any(|action| {
+        action.context == click.context
+            && action.error.is_none()
+            && (action.method == "expect" || action.method.starts_with("waitFor"))
+            && action
+                .end
+                .is_some_and(|end| end > seen && end <= click.start)
+    });
+    if !checked {
+        return None;
+    }
+    let (first, frame) = run
+        .frames
+        .iter()
+        .enumerate()
+        .find(|(_, frame)| in_context(frame) && frame.pos > click.input_pos)?;
+    if next.is_some_and(|next| frame.pos > next.input_pos)
+        || frame.timestamp > click.end? + CATCH_UP_MS
+        || looks.blank(first)
+        || !looks.changed(before, first)
+    {
+        return None;
+    }
+    let later: Vec<usize> = run
+        .frames
+        .iter()
+        .enumerate()
+        .skip(first + 1)
+        .filter(|(_, later)| in_context(later) && later.timestamp <= frame.timestamp + EFFECT_MS)
+        .map(|(i, _)| i)
+        .collect();
+    later
+        .into_iter()
+        .any(|later| looks.changed(first, later))
+        .then_some(first)
 }
 
 /// The frames that show a step, best first (`docs/architecture.md`, "Which frame shows a
@@ -1372,8 +1552,9 @@ mod tests {
     /// call's start and the event position of its input, each frame's position and
     /// `timestamp`. The fills, the select and the tick don't change the page much, so a
     /// rule that only stops at the next click showed all four fields filled on every one.
+    /// The page opened shows the frame recorded while the click waited for its button.
     #[test]
-    fn each_step_shows_the_frame_before_the_next_step_starts() {
+    fn each_step_shows_the_frame_before_the_next_step_acts() {
         let run = Run {
             actions: vec![
                 call("goto", json!({}), 1008.929, 5),
@@ -1403,7 +1584,98 @@ mod tests {
             .iter()
             .map(|step| step.frames[0])
             .collect();
-        assert_eq!(shown, [0, 1, 3, 5, 6, 7, 7, 8]);
+        assert_eq!(shown, [1, 1, 3, 5, 6, 7, 7, 8]);
+    }
+
+    /// The pictures judged by made-up thumbnails, one per frame.
+    fn seen(run: &Run, thumbs: Vec<Vec<u8>>) -> Vec<Step> {
+        steps_seen(run, None, &mut Looks::with_thumbs(run, thumbs))
+    }
+
+    /// Cal.com's "New event type" dialog fades in over 300 ms, and the test types into it as
+    /// soon as its fields exist: the frames after each fill show it barely there. A fill
+    /// shows it once it settled, through the later typing but not past the next click; the
+    /// page from before the fill didn't show the field, so it isn't used either.
+    #[test]
+    fn typing_into_a_dialog_fading_in_shows_it_settled() {
+        use crate::looks::tests::{dialog, page};
+        let mut submit = call("click", json!({ "selector": "#continue" }), 300.0, 20);
+        submit.end = Some(320.0);
+        let run = Run {
+            actions: vec![
+                call("click", json!({ "selector": "#new" }), 0.0, 1),
+                call("fill", json!({ "selector": "#title" }), 100.0, 5),
+                call("fill", json!({ "selector": "#length" }), 120.0, 7),
+                submit,
+            ],
+            frames: vec![
+                frame(0, 0.0),    // 0: the list
+                frame(3, 50.0),   // 1: the list
+                frame(6, 110.0),  // 2: the dialog, 20% there
+                frame(8, 130.0),  // 3: 40%
+                frame(9, 150.0),  // 4: 60%
+                frame(10, 170.0), // 5: 80%
+                frame(11, 190.0), // 6: all there
+                frame(12, 400.0), // 7: the same
+                frame(21, 450.0), // 8: the next page
+            ],
+            ..Run::default()
+        };
+        let mut thumbs = vec![page(0), page(0)];
+        thumbs.extend([0.2, 0.4, 0.6, 0.8, 1.0, 1.0].map(dialog));
+        thumbs.push(page(0).iter().map(|p| 255 - p).collect());
+        let steps = seen(&run, thumbs.clone());
+        let picked: Vec<_> = steps
+            .iter()
+            .map(|step| (step.frame_before, step.frame_after))
+            .collect();
+        assert_eq!(
+            picked,
+            [
+                (Some(0), Some(1)),
+                (Some(6), Some(6)),
+                (Some(7), Some(7)),
+                (Some(7), Some(8)),
+            ]
+        );
+        // By position alone, each fill shows the frames right after it.
+        assert_eq!(super::steps(&run, None)[1].frame_after, Some(2));
+        // A page that scrolls while the dialog settles: the box measured on the fill would no
+        // longer fit, so the fill shows the last frame before the scroll.
+        thumbs[4] = page(5);
+        thumbs[5] = page(5);
+        thumbs[6] = page(5);
+        let steps = seen(&run, thumbs);
+        assert_eq!(steps[1].frame_after, Some(3));
+    }
+
+    /// Cal.com's list painted only after the test, having checked it was there, clicked
+    /// "New": the frames before the click show it loading. The first frame after the click
+    /// shows the list (the dialog it opens comes later), so the click and the page opened
+    /// before it show that one. Without a check in between, the frame before stays.
+    #[test]
+    fn a_screencast_behind_the_test_catches_up_just_after_the_click() {
+        use crate::looks::tests::{dialog, page};
+        let mut expect = call("expect", json!({ "selector": "#list" }), 100.0, 4);
+        expect.end = Some(150.0);
+        expect.has_input = false;
+        let mut click = call("click", json!({ "selector": "#new" }), 200.0, 10);
+        click.end = Some(230.0);
+        click.point = Some(Point { x: 1200.0, y: 40.0 });
+        let mut run = Run {
+            actions: vec![call("goto", json!({ "url": "/" }), 0.0, 0), expect, click],
+            frames: vec![
+                frame(1, 50.0),   // 0: loading
+                frame(11, 240.0), // 1: the list
+                frame(12, 400.0), // 2: the dialog
+            ],
+            ..Run::default()
+        };
+        let thumbs = vec![vec![240; page(0).len()], page(0), dialog(1.0)];
+        let picked = |steps: Vec<Step>| (steps[0].frame_after, steps[1].frame_before);
+        assert_eq!(picked(seen(&run, thumbs.clone())), (Some(1), Some(1)));
+        run.actions.remove(1);
+        assert_eq!(picked(seen(&run, thumbs)), (Some(0), Some(0)));
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! show for each.
 
 mod locator;
+mod looks;
 mod prose;
 mod read;
 mod snapshot;
@@ -110,7 +111,9 @@ pub fn passing_runs(
                      working flow"
                 )),
                 None => {
-                    let steps = steps(&run, base_url);
+                    // The frames' pictures are looked at too, to pass over a page still
+                    // changing (a dialog fading in) when a settled frame shows the step.
+                    let steps = steps::steps_seen(&run, base_url, &mut looks::Looks::of(&run));
                     if steps.is_empty() {
                         warnings.push(format!("skipped {label}: it has no user steps"));
                     } else {
