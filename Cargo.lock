@@ -2475,7 +2475,7 @@ dependencies = [
 
 [[package]]
 name = "shipcased"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "assertrust-git",
  "assertrust-judge",
@@ -2494,7 +2494,7 @@ dependencies = [
 
 [[package]]
 name = "shipcased-trace"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "assertrust-ir",
  "image",
@@ -2506,7 +2506,7 @@ dependencies = [
 
 [[package]]
 name = "shipcased-video"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ab_glyph",
  "image",

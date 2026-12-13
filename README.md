@@ -2,7 +2,7 @@
 
 Turn your Playwright tests into a step-by-step usage guide with annotated screenshots, and a release note, for the people who didn't build the feature: product, support, sales and customers.
 
-Your end-to-end tests already click through every new feature. shipcased reads the trace Playwright records of that run and writes down what the test did, one step per action, with a screenshot of each step and the element to click or type in highlighted. It also reads the code changes since your last release (or in the pull request), so the release note says what shipped, change by change, each linked to the part of the guide that shows it. A model writes the text for people who didn't build the feature, and shipcased checks it against the recording and the commits. On a pull request, the GitHub Action attaches the guide to the run and posts the release note as a comment.
+Your end-to-end tests already click through every new feature. shipcased reads the trace Playwright records of that run and writes down what the test did, one step per action, with a screenshot of each step and the element to click or type in highlighted. It also reads the code changes since your last release (or in the pull request), so the release note says what shipped, change by change, each linked to the part of the guide that shows it. A model writes the text for people who didn't build the feature, and shipcased checks it against the recording and the commits. Bring your own AI key: Claude by default, or OpenAI, Gemini or a local Ollama model. On a pull request, the GitHub Action attaches the guide to the run and posts the release note as a comment.
 
 Built on [assertrust](https://github.com/BeyondFolder/assertrust)'s engine (Apache-2.0): its test-file parser names the tests, its git layer reads the commits and changes, and its model client asks the model.
 
@@ -19,7 +19,7 @@ The script downloads the build for your machine from `https://shipcased.tech/dl/
 Then, in your project's git repository:
 
 ```sh
-export ANTHROPIC_API_KEY=...   # your key: a model writes the guide and the release note
+export ANTHROPIC_API_KEY=...   # your key: a model writes the guide and the release note (other providers: --model)
 npx playwright test            # with `use: { trace: 'on' }` in playwright.config.ts
 shipcased guide --trace test-results --out guide
 ```
@@ -82,7 +82,7 @@ Anything else stays in, so keep it out of the traces you make guides from:
 
 ## The model and the code changes
 
-A model writes the text, so `shipcased guide` needs a key: `ANTHROPIC_API_KEY` for the default model, `claude-sonnet-5-5`. Without one it stops before doing anything and says so (exit 2). `--no-model` writes the plain text instead: the steps are sentences built from your locators (`getByRole('button', { name: 'Create invoice' })` becomes "Click the **Create invoice** button."), and the release note is the pull request's title, the first paragraph of its description (left out when it holds a link, an image, HTML, an @mention or a `#123` reference) and the names of the tests. With `--no-model` the code changes aren't read and nothing leaves your machine.
+A model writes the text, so `shipcased guide` needs a key: `ANTHROPIC_API_KEY` for the default model, `claude-sonnet-5-5`, or another provider's key with `--model` (OpenAI, Gemini, or a local Ollama model with no key; see below). Without one it stops before doing anything and says so (exit 2). `--no-model` writes the plain text instead: the steps are sentences built from your locators (`getByRole('button', { name: 'Create invoice' })` becomes "Click the **Create invoice** button."), and the release note is the pull request's title, the first paragraph of its description (left out when it holds a link, an image, HTML, an @mention or a `#123` reference) and the names of the tests. With `--no-model` the code changes aren't read and nothing leaves your machine.
 
 With the model, the guide gets a real title, an intro saying what the feature is for, clearer step sentences and section headings. The release note covers a range of commits:
 
@@ -182,7 +182,7 @@ Used at a version tag (`BeyondFolder/shipcased@v0.1.0`), the action downloads th
 
 - The video: a step whose screenshot came late (see "One screenshot per step") shows the page from before it, and nothing is typed into a field whose result wasn't recorded, or whose picture after the step still shows the field as it was (the screencast lagged). The narration leaves out icons that stand alone in a label ("+ New invoice" is said "New invoice"); the captions keep them.
 - What a script did to the page (`locator.evaluate`) isn't in the trace: the guide names the elements it used and says the recording doesn't show how. A picture whose element moved between the click and the repaint (a page still animating in) shows the box a little off. The camera zooms in at most 1.8×, so 800×450 screenshots look soft: record them at the window's size. A caption longer than two lines is cut on screen (`demo.vtt` keeps what is said whole). One voice at a time, English only tried. The model's spoken lines are checked for shape, not for every word: a line can still say something a little off.
-- Tried with Claude only. The OpenAI, Gemini and Ollama models go through the same client (assertrust's) but haven't been tried here, and the action takes an Anthropic key only.
+- Claude is the default and the model shipcased is tested with most. OpenAI, Gemini and Ollama models go through the same client (assertrust's). The action takes an Anthropic key today; other providers in the action are coming soon.
 - The release note is as good as the commit messages and the patches that fit the budget: in a big release, the patches of many files are left out (the warning lists them).
 - Only Playwright traces, verified on Playwright 1.66 with Chromium, and tried on traces of three open-source apps recorded with 1.61, 1.64 and 1.65. The repository's fixtures are 1.66 only; older formats are covered by tests on made-up events.
 - The checks on the model's text are structural: they catch added, dropped or reordered steps, names that aren't in the recording and release-note items that cite no real commit, not every wrong word. An item can cite a real commit and still describe it wrongly.
